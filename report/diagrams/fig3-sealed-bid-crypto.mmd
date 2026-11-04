@@ -1,0 +1,15 @@
+sequenceDiagram
+  participant B as Bidder
+  participant T as TOC members (5)
+  participant L as Ledger
+  participant S as IPFS
+  T->>T: Distributed key generation, tender key pk, shares s1..s5
+  T->>L: Publish tender public key pk
+  B->>B: salt = 256 random bits, C = SHA-256(tag|tender|bidder|price|salt)
+  B->>S: Upload Enc_pk(AES key) + AES-GCM(bid package)
+  B->>L: SubmitBid(C, CID) signed with ECDSA P-256
+  Note over L: Deadline passes, CloseTender seals Merkle root
+  T->>L: ApproveOpening (3 of 5)
+  T->>S: Fetch package, combine 3 shares, decrypt
+  T->>L: RevealBid(price, salt)
+  L->>L: Check SHA-256 matches C, else INVALID + flag

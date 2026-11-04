@@ -1,0 +1,18 @@
+graph TD
+  R[Seal root, stored on ledger at deadline]
+  N1["H01 = SHA-256(0x01 | H0 | H1)"]
+  N2["H23 = SHA-256(0x01 | H2 | H3)"]
+  L0["H0 = SHA-256(0x00 | C_A)"]
+  L1["H1 = SHA-256(0x00 | C_B)"]
+  L2["H2 = SHA-256(0x00 | C_C)"]
+  L3["H3 = SHA-256(0x00 | C_D)"]
+  R --> N1
+  R --> N2
+  N1 --> L0
+  N1 --> L1
+  N2 --> L2
+  N2 --> L3
+  style L2 fill:#ffe9a8,stroke:#b8860b
+  style L3 fill:#c9e7ff,stroke:#1f6fb2
+  style N1 fill:#c9e7ff,stroke:#1f6fb2
+  style R fill:#d8f5d0,stroke:#2e7d32

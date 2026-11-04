@@ -1,0 +1,17 @@
+stateDiagram-v2
+  [*] --> PUBLISHED: R1 PublishTender
+  PUBLISHED --> PUBLISHED: R2 Amend, R3 Bid, R5 Withdraw
+  PUBLISHED --> CLOSED: R6 CloseTender, deadline passed
+  PUBLISHED --> FAILED: R6 zero bids
+  CLOSED --> OPENED: R7 three TOC approvals
+  OPENED --> OPENED: R8 RevealBid
+  OPENED --> EVALUATED: R9 FinalizeEvaluation
+  OPENED --> FAILED: R9 no responsive bid
+  EVALUATED --> AWARD_PROPOSED: R10 ApproveAward, standstill
+  AWARD_PROPOSED --> UNDER_REVIEW: R11 FileComplaint
+  UNDER_REVIEW --> AWARD_PROPOSED: R12 dismissed
+  UNDER_REVIEW --> OPENED: R12 upheld, re-evaluate
+  AWARD_PROPOSED --> AWARDED: R13 standstill over
+  AWARDED --> CONTRACTED: R14 performance security
+  CONTRACTED --> [*]: R15 R16 milestones paid
+  FAILED --> [*]

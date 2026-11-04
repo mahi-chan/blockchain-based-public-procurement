@@ -1,0 +1,125 @@
+# ProcureChain-BD chaincode
+
+Hyperledger Fabric chaincode (Go, `fabric-contract-api-go/v2`) for the MSc assignment
+"ProcureChain-BD: blockchain for public procurement transparency in Bangladesh".
+It records the tender life cycle (publication, sealed bids, Merkle-sealed bid set, opening,
+reveal, evaluation, standstill, complaints, award, and optionally contract and payment
+milestones) and raises transparency flags when procurement red-flag conditions occur.
+
+## Build and test
+
+```sh
+export PATH=$HOME/.local/go/bin:$PATH
+gofmt -l .                       # prints nothing
+go build -buildvcs=false ./...
+go vet ./...
+go test ./... -cover
+```
+
+Module path `procurechain`, package `main`. Contract name `ProcureContract`.
+Tests use an in-memory fake stub and fake client identity (`fakes_test.go`), no Fabric network.
+
+## Determinism rules
+
+* Time only from `stub.GetTxTimestamp()` (unix seconds). No `time.Now()`, randomness or external calls.
+* No map iteration influences state or output; slices and keys are sorted explicitly.
+* Amounts are `int64` whole BDT. Percentage checks use integer arithmetic (amounts are bounded by `MaxAmount` = 10^15 so products cannot overflow).
+* Fabric keeps one event per transaction, so each function emits exactly one event.
+
+## Identity
+
+Role from certificate attribute `role`; bidder identity from attribute `bidderId`; member identity
+from `GetID()`; organisation from `GetMSPID()`. PE-side roles (PE_OFFICIAL on amend/milestone,
+TEC_CHAIR, HOPE) must be in the tender's `PEMSP`. Roles: REGISTRAR, PE_OFFICIAL, BIDDER,
+ORACLE_BANK, TOC_MEMBER, TEC_CHAIR, HOPE, REVIEW_PANEL, ENGINEER, MONITOR, ORACLE_IBAS.
+
+## Functions
+
+| Rule | Function | Caller role (MSP) | Key conditions |
+|---|---|---|---|
+| R0 | `RegisterBidder(bidderID, regNoHash, certFingerprint)` | REGISTRAR (BPPAMSP) | new ID, no `\|` in ID, regNoHash 64-hex; status ACTIVE |
+| R1 | `PublishTender(tenderID, title, method, docHash, estimateCommitment, bidSecurityAmount, minBidders, closingAt, openingAt)` | PE_OFFICIAL (PEMSP = caller MSP) | method OTM/LTM/RFQ; `closingAt-now >= MinTenderPeriod[method]`; `openingAt >= closingAt`; hashes 64-hex; sets key-level endorsement policy (peers of PEMSP AND BPPAMSP); status PUBLISHED, Version 1 |
+| R2 | `AmendTender(tenderID, newDocHash, newClosingAt, reasonHash)` | PE_OFFICIAL (PEMSP) | PUBLISHED; `now < ClosingAt`; `newClosingAt >= ClosingAt`; if `ClosingAt-now < 7d` then `newClosingAt >= now+7d` and flag LATE_AMENDMENT; OpeningAt shifts by the same delta; Version++; bids whose guarantee `validUntil < newClosingAt+120d` lose SecurityVerified |
+| R3 | `SubmitBid(tenderID, commitment, packageCID)` | BIDDER | registered, not debarred (`DEBARRED` and `until > now` rejects); PUBLISHED; `now < ClosingAt`; creates or replaces own bid, keeping SecurityVerified |
+| R4 | `RecordBidSecurity(tenderID, bidderID, guaranteeRef, amount, validUntil)` | ORACLE_BANK (BankOracleMSP) | bid COMMITTED; `now < OpeningAt`; `amount >= BidSecurityAmount`; `validUntil >= ClosingAt+120d` |
+| R5 | `WithdrawBid(tenderID)` | the bidder | bid COMMITTED; PUBLISHED and `now < ClosingAt` |
+| R6 | `CloseTender(tenderID)` | anyone | PUBLISHED; `now >= ClosingAt`; stores SEAL; 0 bids: FAILED + NO_BIDS; 1 bid: SINGLE_BID; `< MinBidders`: BELOW_MIN_BIDDERS (tender still CLOSED) |
+| R7 | `ApproveOpening(tenderID)` | TOC_MEMBER | CLOSED; `now >= OpeningAt`; distinct member IDs; 3 approvals: OPENED |
+| R8 | `RevealBid(tenderID, bidderID, price, salt) -> status` | that bidder or any TOC_MEMBER | OPENED; bid COMMITTED; match: REVEALED; mismatch by the bidder itself: INVALID + COMMITMENT_MISMATCH and **no error** (an error would roll the flag back); mismatch by a TOC_MEMBER: error, bid untouched |
+| R9 | `FinalizeEvaluation(tenderID, officialEstimate, estimateSalt, nonResponsive[])` | TEC_CHAIR (PEMSP) | OPENED; estimate commitment must open (else error); unrevealed bids need `now >= OpeningAt+3d`, then INVALID + NOT_REVEALED; candidates REVEALED, SecurityVerified, not listed, not debarred (DEBARRED_EXCLUDED); none: FAILED + NO_RESPONSIVE_BID; winner = lowest price, then earliest SubmittedAt, then bidderID; flags ABNORMALLY_LOW, ABOVE_ESTIMATE, PRICE_CLUSTER |
+| R10 | `ApproveAward(tenderID)` | HOPE (PEMSP) | EVALUATED; AWARD_PROPOSED; `StandstillEndsAt = now+7d` |
+| R11 | `FileComplaint(tenderID, complaintID, groundsHash)` | BIDDER with a bid on the tender | AWARD_PROPOSED or UNDER_REVIEW; `now < StandstillEndsAt`; status UNDER_REVIEW, OpenComplaints++ |
+| R12 | `ResolveComplaint(tenderID, complaintID, decision, decisionHash)` | REVIEW_PANEL (BPPAMSP) | complaint OPEN; UPHELD: tender back to OPENED, winner and standstill cleared, other OPEN complaints MOOT; DISMISSED: OpenComplaints--, at 0 back to AWARD_PROPOSED (same standstill end) |
+| R13 | `FinalizeAward(tenderID)` | anyone | AWARD_PROPOSED; `now >= StandstillEndsAt`; OpenComplaints == 0; AWARDED |
+| R14 | `RecordPerformanceSecurity(tenderID, ref, amount)` | ORACLE_BANK (BankOracleMSP) | AWARDED; `now <= AwardedAt+28d`: CONTRACTED, later: error |
+| R14b | `FlagAwardLapsed(tenderID)` | anyone | AWARDED and `now > AwardedAt+28d`: flag AWARD_LAPSED |
+| R15 | `ApproveMilestone(tenderID, n, evidenceHash)` | ENGINEER, MONITOR or PE_OFFICIAL (PEMSP) | CONTRACTED; each role approves once; 2 distinct roles: APPROVED, event PaymentRequested |
+| R16 | `RecordPayment(tenderID, n, paymentRef)` | ORACLE_IBAS (FinanceMSP) | milestone APPROVED: PAID; `now > ApprovedAt+30d`: flag LATE_PAYMENT |
+| R17 | `DebarBidder(bidderID, until, orderRef)` | REGISTRAR (BPPAMSP) | `until > now` (and later than the current end if still debarred); status DEBARRED |
+| Q | `GetTender`, `GetBid`, `ListBids`, `ListFlags`, `ListComplaints`, `GetMilestone`, `GetSeal`, `GetInclusionProof(tenderID, commitment)`, `VerifyInclusion(tenderID, commitment, proofJSON) -> bool` | anyone | read-only; `VerifyInclusion` checks against the stored seal root |
+
+Statuses: tender PUBLISHED, CLOSED, OPENED, EVALUATED, AWARD_PROPOSED, UNDER_REVIEW, AWARDED, CONTRACTED, FAILED;
+bid COMMITTED, WITHDRAWN, REVEALED, INVALID; bidder ACTIVE, DEBARRED.
+
+Events: BidderRegistered, TenderPublished, TenderAmended, BidCommitted, BidSecurityRecorded, BidWithdrawn,
+TenderSealed, OpeningApproved, BidRevealed, EvaluationFinalized, NotificationOfIntention, ComplaintFiled,
+ComplaintResolved, NOAIssued, BidderDebarred, PerformanceSecurityRecorded, AwardLapsed,
+MilestoneApprovalRecorded, PaymentRequested, PaymentRecorded.
+
+Flags: LATE_AMENDMENT, NO_BIDS, SINGLE_BID, BELOW_MIN_BIDDERS, COMMITMENT_MISMATCH, NOT_REVEALED,
+DEBARRED_EXCLUDED, NO_RESPONSIVE_BID, ABNORMALLY_LOW, ABOVE_ESTIMATE, PRICE_CLUSTER, AWARD_LAPSED, LATE_PAYMENT.
+
+## State
+
+Composite keys with JSON values (each has a `docType` field): `TENDER(tenderID)`, `BIDDER(bidderID)`,
+`BID(tenderID,bidderID)`, `SEAL(tenderID)`, `COMPLAINT(tenderID,complaintID)`,
+`FLAG(tenderID,code,subject)`, `MILESTONE(tenderID,n)` (n zero-padded to 10 digits).
+Tender-level flags use the tenderID as `subject`.
+
+## Commitment formats
+
+All hashes are lowercase hex SHA-256.
+
+* Bid: `SHA256("PCBD-BID-v1|" + tenderID + "|" + bidderID + "|" + price + "|" + salt)`; price in decimal; salt is 64 hex chars (32 bytes). IDs must not contain `|`.
+* Estimate: `SHA256("PCBD-EST-v1|" + tenderID + "|" + estimate + "|" + salt)`.
+
+## Merkle seal (RFC 6962-style)
+
+* leaf = `SHA256(0x00 || hexdecode(commitment))`; node = `SHA256(0x01 || left || right)`.
+* Leaves are sorted by commitment hex before building; an odd node at a level is promoted unchanged.
+* `MerkleRoot(leaves)`, `Proof(leaves, index) -> []ProofStep{Hash, Left}` (`Left` = sibling is the left operand), `VerifyProof(leafHash, steps, root)` in `merkle.go`.
+* `GetInclusionProof` returns `{commitment, leaf (leaf hash), index, steps, root}`.
+
+## Constants (illustrative; configure per Public Procurement Rules)
+
+| Name | Value |
+|---|---|
+| MinTenderPeriod | OTM 28 d, LTM 14 d, RFQ 7 d (unknown method rejected) |
+| LateAmendmentWindow | 7 d |
+| MinExtensionAfterLateAmendment | 7 d |
+| OpeningQuorum | 3 |
+| RevealWindow | 3 d (after OpeningAt) |
+| StandstillPeriod | 7 d |
+| AbnormallyLowPct | 20 (price < estimate x 80%) |
+| AboveEstimatePct | 10 (price > estimate x 110%) |
+| PriceClusterPct | 1 (>= 3 candidates and (max-min) x 100 < min x 1) |
+| BidSecurityMinValidity | 120 d after ClosingAt |
+| PerformanceSecurityDeadline | 28 d after award |
+| PaymentDeadline | 30 d after milestone approval |
+| MilestoneApprovals | 2 distinct roles among ENGINEER, MONITOR, PE_OFFICIAL |
+| MaxAmount | 10^15 BDT (overflow guard, added) |
+
+## Limitations
+
+* Not deployed to a live Fabric network here (Docker is unavailable); verified with unit tests against an in-memory fake stub only. The key-level endorsement policy is set and checked in tests but not enforced by a real peer.
+* Threshold decryption of bids is off-chain; `ApproveOpening` only records the k-of-n committee approval.
+* Conflict-of-interest checks are off-chain; the chaincode does not know who is related to whom.
+* Oracle (bank, IBAS) data is trusted through the oracle's MSP identity and role; no guarantee document or signature is verified on-chain.
+* Flags are an append-style audit signal; after an upheld complaint and re-evaluation, flags from the earlier evaluation remain and are not cleared.
+* `SubmittedAt` is the time of the latest (re)submission, so replacing a bid moves its tie-break position.
+* A bid withdrawn and re-submitted starts with no bid security on record.
+* The transaction timestamp is client-supplied; the design relies on endorser clock-skew checks, which are not implemented here.
+* `certFingerprint` is stored but not compared to the caller's certificate; the CA is trusted for the `bidderId` attribute.
+* Role-only checks for PE_OFFICIAL, TOC_MEMBER, BIDDER, ENGINEER and MONITOR trust the issuing organisation's CA.
+* An upheld complaint re-opens evaluation without automatically excluding the previous winner; the TEC chair must do that via `nonResponsive`.
+* Query functions are open to any channel member; revealed prices are therefore public to the channel.

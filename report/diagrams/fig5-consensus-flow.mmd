@@ -1,0 +1,17 @@
+sequenceDiagram
+  participant C as Client (bidder app)
+  participant E as Endorsers (BPPA, BCC)
+  participant L as Orderer leader
+  participant F as Orderer followers (6)
+  participant P as Committing peers
+  C->>E: 1. Signed proposal SubmitBid
+  E->>E: 2. Simulate chaincode, build read-write set
+  E-->>C: 3. Signed endorsements
+  C->>L: 4. Transaction envelope via Gateway
+  L->>F: 5. PRE-PREPARE block proposal
+  F->>F: 6. PREPARE, wait for quorum 5 of 7
+  F->>F: 7. COMMIT, quorum 5 of 7, sign block
+  Note over L,F: Faulty leader: timeout, view change
+  F->>P: 8. Deliver block with 5 consenter signatures
+  P->>P: 9. Verify signatures, endorsement policy, MVCC versions
+  P->>P: 10. Commit block, update world state, emit event

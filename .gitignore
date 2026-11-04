@@ -1,0 +1,7 @@
+# compiled chaincode binary
+chaincode/procurechain
+report/build/preview.html
+report/build/preview.pdf
+.gstack/
+__pycache__/
+*.pyc

@@ -1,0 +1,22 @@
+sequenceDiagram
+  participant PE as PE official
+  participant BD as Bidder
+  participant CC as Chaincode
+  participant BK as Bank oracle
+  participant TC as TOC / TEC / HOPE
+  participant RP as Review panel
+  participant FN as iBAS++ oracle
+  PE->>CC: PublishTender(docHash, estimate commitment)
+  BD->>CC: SubmitBid(commitment, CID)
+  BK->>CC: RecordBidSecurity(guarantee ref)
+  Note over CC: Deadline: CloseTender seals Merkle root
+  TC->>CC: ApproveOpening x3, RevealBid
+  TC->>CC: FinalizeEvaluation(estimate reveal)
+  CC-->>CC: Rank bids, raise red flags
+  TC->>CC: ApproveAward, standstill 7 days
+  BD->>CC: FileComplaint (optional)
+  RP->>CC: ResolveComplaint
+  CC-->>BD: FinalizeAward, NOA event
+  BK->>CC: RecordPerformanceSecurity
+  TC->>CC: ApproveMilestone (2 of 3)
+  FN->>CC: RecordPayment

@@ -1,0 +1,5 @@
+# Conclusion and Limitations
+
+ProcureChain-BD's mechanisms together remove the single point of control that makes today's records alterable. An official who wants to leak bids, add a late bid, change an estimate or rewrite an award would now need several independent organisations to collude, and would leave signed evidence behind.
+
+The design has clear limits. A blockchain records inputs faithfully but cannot make them true, so fake inspection reports or cartels that agree prices off-line remain possible. The design mitigates these with multi-party attestations and red-flag analytics, not prevention. Its success also depends on governance: legal backing for the consortium, independent operators for the orderers, and trained officials. Next steps are to pilot the design on a small set of procuring entities and deploy the chaincode on a multi-organisation test network to measure performance. Later work could add zero-knowledge proofs so that bidders can show eligibility without revealing commercial data.

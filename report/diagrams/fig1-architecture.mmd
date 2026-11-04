@@ -1,0 +1,37 @@
+graph TD
+  subgraph Users
+    PE[Procuring Entity officials]
+    BD[Bidders]
+    AU[Auditors: CAG / ACC]
+    CZ[Citizens and media]
+  end
+  subgraph Apps[Application layer]
+    EGP[e-GP portal and bidder app]
+    AC[Audit console]
+    PP[Public OCDS portal]
+  end
+  GW[Fabric Gateway]
+  subgraph Net[ProcureChain-BD consortium network]
+    CC[Procurement chaincode]
+    PEERS[Endorsing and committing peers]
+    ORD[SmartBFT ordering service, 7 orgs]
+    CA[Fabric CA per org]
+  end
+  IPFS[(Private IPFS cluster: tender docs, encrypted bids)]
+  OR[Oracle adapters: banks, NID, RJSC, NBR, iBAS++]
+  ANC[Daily anchor to Bitcoin via OpenTimestamps]
+  PE --> EGP
+  BD --> EGP
+  AU --> AC
+  CZ --> PP
+  EGP --> GW
+  AC --> GW
+  GW --> PEERS
+  PEERS --- CC
+  PEERS --> ORD
+  CA -. certificates .-> PEERS
+  EGP -- documents --> IPFS
+  CC -. CID and hash .-> IPFS
+  OR -- signed attestations --> GW
+  PEERS -- observer peer feed --> PP
+  ORD -- block hashes --> ANC

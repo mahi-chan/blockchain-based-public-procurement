@@ -1,0 +1,14 @@
+graph TD
+  A[Tender docs + estimate] -- hash, commit --> B[(Ledger: Tender record)]
+  A -- files --> I[(IPFS)]
+  C[Bid package] -- AES-256-GCM encrypt --> I
+  C -- SHA-256 commitment --> D[(Ledger: Bid commitment)]
+  E[Bank oracle] -- bid security attestation --> D
+  D -- deadline: Merkle seal --> F[(Ledger: Seal root)]
+  G[TOC 3-of-5 key shares] -- decrypt --> H[Reveal price + salt]
+  I -- encrypted package --> H
+  H -- verify vs commitment --> J[(Ledger: Evaluation + Award)]
+  J -- milestones --> K[Inspection attestations]
+  K --> L[iBAS++ payment oracle]
+  L --> M[(Ledger: Payment record)]
+  B & F & J & M -- read-only --> P[Public OCDS portal]
