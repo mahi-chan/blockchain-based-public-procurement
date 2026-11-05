@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/hyperledger/fabric-protos-go-apiv2/common"
@@ -24,7 +26,17 @@ func (e *env) policyEnvelope(objType string, keyParts ...string) *common.Signatu
 	return spe
 }
 
+// raw returns the committed bytes under a composite key ("" when absent).
+func (e *env) raw(objType string, keyParts ...string) string {
+	key, _ := e.stub.CreateCompositeKey(objType, keyParts)
+	return string(e.stub.state[key])
+}
+
 // satisfied evaluates a signature policy against a set of signing orgs (each signing as a peer).
+// It is a hand evaluator with the same semantics as Fabric's cauthdsl for these policies (NOutOf over
+// SignedBy role principals; every principal here is a distinct org, so one signature never counts twice).
+// Fabric's real evaluator lives in the full hyperledger/fabric module, which would add hundreds of
+// transitive dependencies to a chaincode module, so it is not imported.
 func satisfied(t *testing.T, spe *common.SignaturePolicyEnvelope, rule *common.SignaturePolicy, signers map[string]bool) bool {
 	t.Helper()
 	switch r := rule.Type.(type) {
@@ -65,17 +77,8 @@ func orgs(names ...string) map[string]bool {
 func TestAwardKeyPolicyIsPEAndBPPAAndCAGOrACC(t *testing.T) {
 	e := newEnv(t)
 	e.toOpened("T1", []int64{900000, 950000})
-	// before evaluation the TENDER key still carries PE AND BPPA only
-	pre := e.policyEnvelope("TENDER", "T1")
-	if !satisfied(t, pre, pre.Rule, orgs(peMSP, MSPBPPA)) {
-		t.Fatal("PE+BPPA must satisfy the tender policy before the award stage")
-	}
-	for _, b := range []string{"B1", "B2"} {
-		e.reveal("T1", b)
-	}
-	e.ok(e.evaluate("T1", nil))
-
-	spe := e.policyEnvelope("TENDER", "T1")
+	// the AWARD key and its strict policy exist from publication, before any award step
+	spe := e.policyEnvelope("AWARD", "T1")
 	// structure: 3-of-3 over [PE, BPPA, 1-of-2(CAG, ACC)]
 	top := spe.Rule.GetNOutOf()
 	if top == nil || top.N != 3 || len(top.Rules) != 3 {
@@ -103,23 +106,67 @@ func TestAwardKeyPolicyIsPEAndBPPAAndCAGOrACC(t *testing.T) {
 			t.Errorf("%s: satisfied = %v, want %v", c.name, got, c.want)
 		}
 	}
-	// the policy survives the later award steps
+	// TENDER keeps PE AND BPPA through evaluation and award, and the AWARD policy never changes
+	for _, b := range []string{"B1", "B2"} {
+		e.reveal("T1", b)
+	}
+	e.ok(e.evaluate("T1", nil))
 	e.ok(e.cc.ApproveAward(e.hope(openingOf()+2), "T1"))
-	if again := e.policyEnvelope("TENDER", "T1"); !proto.Equal(again, spe) {
-		t.Fatal("award policy changed by ApproveAward")
+	if again := e.policyEnvelope("AWARD", "T1"); !proto.Equal(again, spe) {
+		t.Fatal("award policy changed")
+	}
+	tp := e.policyEnvelope("TENDER", "T1")
+	if tp.Rule.GetNOutOf().N != 2 || !satisfied(t, tp, tp.Rule, orgs(peMSP, MSPBPPA)) || satisfied(t, tp, tp.Rule, orgs(peMSP, MSPCAG)) {
+		t.Fatalf("TENDER policy %v", tp.Rule)
 	}
 }
 
-func TestFailedEvaluationLeavesTenderPolicy(t *testing.T) {
+func TestAwardStageWritesAwardKeyNotTender(t *testing.T) {
+	e := newEnv(t)
+	e.toOpened("T1", []int64{900000, 950000})
+	for _, b := range []string{"B1", "B2"} {
+		e.reveal("T1", b)
+	}
+	tender0, award0 := e.raw("TENDER", "T1"), e.raw("AWARD", "T1")
+	steps := []struct {
+		name string
+		do   func() error
+	}{
+		{"R9 FinalizeEvaluation", func() error { return e.evaluate("T1", nil) }},
+		{"R10 ApproveAward", func() error { return e.cc.ApproveAward(e.hope(openingOf()+2), "T1") }},
+		{"R13 FinalizeAward", func() error { return e.cc.FinalizeAward(e.anyone(openingOf()+2+StandstillPeriod), "T1") }},
+		{"R14 RecordPerformanceSecurity", func() error {
+			return e.cc.RecordPerformanceSecurity(e.bank(openingOf()+3+StandstillPeriod), "T1", "PS", 1)
+		}},
+	}
+	prev := award0
+	for _, s := range steps {
+		e.ok(s.do())
+		if e.raw("TENDER", "T1") != tender0 {
+			t.Errorf("%s wrote the TENDER key", s.name)
+		}
+		if cur := e.raw("AWARD", "T1"); cur == prev {
+			t.Errorf("%s did not write the AWARD key", s.name)
+		} else {
+			prev = cur
+		}
+	}
+	if tn := e.tender("T1"); tn.Status != StContracted || tn.WinnerBidderID != "B1" || tn.PerformanceSecRef != "PS" {
+		t.Fatalf("merged view %+v", tn)
+	}
+}
+
+func TestFailedEvaluationIsRecordedOnAwardKey(t *testing.T) {
 	e := newEnv(t)
 	e.toOpened("T1", []int64{900000})
+	tender0 := e.raw("TENDER", "T1")
 	// nobody revealed: after the reveal window evaluation fails the tender (no award)
 	e.ok(e.cc.FinalizeEvaluation(e.tec(openingOf()+RevealWindow+1), "T1", estimate, e.estSalt(), nil))
 	if e.tender("T1").Status != StFailed {
 		t.Fatalf("status %s", e.tender("T1").Status)
 	}
-	if spe := e.policyEnvelope("TENDER", "T1"); spe.Rule.GetNOutOf().N != 2 {
-		t.Fatalf("a failed tender has no award; policy %v", spe.Rule)
+	if e.raw("TENDER", "T1") != tender0 {
+		t.Fatal("evaluation wrote the TENDER key")
 	}
 }
 
@@ -157,17 +204,101 @@ func TestComplaintKeyPolicyIsBPPAAndCAG(t *testing.T) {
 	}
 }
 
+// Complaint handling must not need the PE's peer: FileComplaint and a DISMISSED decision write
+// COMPLAINT keys only; UPHELD additionally writes AWARD (to revert it) but never TENDER.
+func TestComplaintsDoNotWriteTenderOrAward(t *testing.T) {
+	e := newEnv(t)
+	e.toEvaluated("T1", []int64{900000, 950000})
+	evalT := openingOf() + 2
+	e.ok(e.cc.ApproveAward(e.hope(evalT), "T1"))
+	tender0, award0 := e.raw("TENDER", "T1"), e.raw("AWARD", "T1")
+	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B2"), "T1", "C1", hx("g")))
+	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B1"), "T1", "C2", hx("g")))
+	e.ok(e.cc.ResolveComplaint(e.panel(evalT+2), "T1", "C1", DecisionDismissed, hx("d")))
+	if e.raw("TENDER", "T1") != tender0 || e.raw("AWARD", "T1") != award0 {
+		t.Fatal("file/dismiss wrote TENDER or AWARD")
+	}
+	if tn := e.tender("T1"); tn.Status != StUnderReview || tn.OpenComplaints != 1 {
+		t.Fatalf("derived status %+v", tn)
+	}
+	e.ok(e.cc.ResolveComplaint(e.panel(evalT+2), "T1", "C2", DecisionUpheld, hx("d")))
+	if e.raw("TENDER", "T1") != tender0 {
+		t.Fatal("upheld decision wrote TENDER")
+	}
+	if e.raw("AWARD", "T1") == award0 {
+		t.Fatal("upheld decision did not revert AWARD")
+	}
+}
+
+func TestUpheldThenFailedReevaluation(t *testing.T) {
+	e := newEnv(t)
+	e.toEvaluated("T1", []int64{900000, 950000})
+	evalT := openingOf() + 2
+	e.ok(e.cc.ApproveAward(e.hope(evalT), "T1"))
+	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B2"), "T1", "C1", hx("g")))
+	e.ok(e.cc.ResolveComplaint(e.panel(evalT+2), "T1", "C1", DecisionUpheld, hx("d")))
+	if e.tender("T1").Status != StOpened {
+		t.Fatalf("%+v", e.tender("T1"))
+	}
+	e.ok(e.cc.FinalizeEvaluation(e.tec(evalT+3), "T1", estimate, e.estSalt(), []string{"B1", "B2"}))
+	tn := e.tender("T1")
+	if tn.Status != StFailed || tn.WinnerBidderID != "" || tn.WinningPrice != 0 || tn.StandstillEndsAt != 0 {
+		t.Fatalf("%+v", tn)
+	}
+	if !e.hasFlag("T1", FlagNoResponsiveBid) {
+		t.Fatal("NO_RESPONSIVE_BID flag missing")
+	}
+	e.fail(e.cc.ApproveAward(e.hope(evalT+4), "T1"), "EVALUATED")
+}
+
+func TestPublishRejectsOversightOrgsAsProcuringEntity(t *testing.T) {
+	e := newEnv(t)
+	est := EstimateCommitment("T", estimate, e.estSalt())
+	for _, m := range []string{MSPBPPA, MSPCAG, MSPACC} {
+		ctx := e.ctx(t0, RolePEOfficial, m, "pe-"+m, "")
+		err := e.cc.PublishTender(ctx, "T-"+m, "Title", "OTM", hx("d"), est, secAmt, 2, closingOf(), openingOf())
+		e.fail(err, "procuring entity")
+		if e.raw("TENDER", "T-"+m) != "" || e.raw("AWARD", "T-"+m) != "" {
+			t.Fatalf("%s: state written", m)
+		}
+	}
+}
+
+// The merged GetTender view keeps the pre-split JSON shape: same keys, arrays never null.
+func TestGetTenderViewShapeIsStable(t *testing.T) {
+	e := newEnv(t)
+	e.publish("T1", 1)
+	raw, err := json.Marshal(e.tender("T1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range strings.Fields("docType tenderID peMSP title method docHash estimateCommitment officialEstimate bidSecurityAmount minBidders publishedAt closingAt openingAt status version amendments openingApprovals winnerBidderID winningPrice nonResponsive standstillEndsAt openComplaints awardedAt contractedAt performanceSecurityRef") {
+		if _, ok := m[k]; !ok {
+			t.Errorf("key %q missing from GetTender view", k)
+		}
+	}
+	for _, k := range []string{"amendments", "openingApprovals", "nonResponsive"} {
+		if _, ok := m[k].([]any); !ok {
+			t.Errorf("%s = %v, want an array", k, m[k])
+		}
+	}
+	if len(m) != 25 {
+		t.Errorf("%d keys, want 25", len(m))
+	}
+}
+
 func TestPolicyWriteFailuresPropagate(t *testing.T) {
 	e := newEnv(t)
-	ids := e.toOpened("T1", []int64{900000, 950000})
-	for _, b := range ids {
-		e.reveal("T1", b)
-	}
+	est := EstimateCommitment("T1", estimate, e.estSalt())
 	e.stub.valErr = errors.New("ledger refused policy")
-	e.fail(e.evaluate("T1", nil), "refused policy")
+	e.fail(e.cc.PublishTender(e.pe(t0), "T1", "Title", "OTM", hx("d"), est, secAmt, 2, closingOf(), openingOf()), "refused policy")
 	e.stub.valErr = nil
-	e.ok(e.evaluate("T1", nil))
-	e.ok(e.cc.ApproveAward(e.hope(openingOf()+2), "T1"))
+	e.toEvaluated("T2", []int64{900000})
+	e.ok(e.cc.ApproveAward(e.hope(openingOf()+2), "T2"))
 	e.stub.valErr = errors.New("ledger refused policy")
-	e.fail(e.cc.FileComplaint(e.bidder(openingOf()+3, "B2"), "T1", "C1", hx("g")), "refused policy")
+	e.fail(e.cc.FileComplaint(e.bidder(openingOf()+3, "B1"), "T2", "C1", hx("g")), "refused policy")
 }

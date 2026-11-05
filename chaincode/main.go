@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log"
 	"os"
@@ -34,6 +36,7 @@ func serverFromEnv(getenv func(string) string, cc shim.Chaincode) (*shim.Chainco
 		s.TLSProps.Disabled = true
 		return s, nil
 	}
+	keyFile, certFile, caFile := getenv("CHAINCODE_TLS_KEY_FILE"), getenv("CHAINCODE_TLS_CERT_FILE"), getenv("CHAINCODE_CLIENT_CA_FILE")
 	var err error
 	if s.TLSProps.Key, err = readEnvFile(getenv, "CHAINCODE_TLS_KEY_FILE"); err != nil {
 		return nil, err
@@ -43,6 +46,13 @@ func serverFromEnv(getenv func(string) string, cc shim.Chaincode) (*shim.Chainco
 	}
 	if s.TLSProps.ClientCACerts, err = readEnvFile(getenv, "CHAINCODE_CLIENT_CA_FILE"); err != nil {
 		return nil, err
+	}
+	// Fail at startup, naming the file, rather than at the first peer connection.
+	if _, err := tls.X509KeyPair(s.TLSProps.Cert, s.TLSProps.Key); err != nil {
+		return nil, fmt.Errorf("%s / %s: not a matching PEM certificate and key: %w", certFile, keyFile, err)
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM(s.TLSProps.ClientCACerts) {
+		return nil, fmt.Errorf("%s: no PEM certificate found", caFile)
 	}
 	return s, nil
 }

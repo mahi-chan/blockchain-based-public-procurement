@@ -15,7 +15,7 @@ import (
 
 const (
 	t0       = int64(1_700_000_000)
-	day      = int64(86400)
+	day      = SecondsPerDay
 	peMSP    = "PEOrg1MSP"
 	estimate = int64(1_000_000)
 	secAmt   = int64(5000)

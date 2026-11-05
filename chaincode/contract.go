@@ -31,6 +31,7 @@ const (
 	objBid       = "BID"
 	objSeal      = "SEAL"
 	objComplaint = "COMPLAINT"
+	objAward     = "AWARD"
 	objFlag      = "FLAG"
 	objMilestone = "MILESTONE"
 )
@@ -217,6 +218,9 @@ func requireBidder(ctx ctxI) (*actor, error) {
 // ---------------------------------------------------------------------------
 // state loaders
 
+// loadTender returns the merged tender view: the TENDER record plus the AWARD record, with the
+// status taken from AWARD once it has one and UNDER_REVIEW / OpenComplaints derived from the
+// OPEN COMPLAINT keys while the award is proposed. The JSON shape equals the pre-split Tender.
 func loadTender(stub shim.ChaincodeStubInterface, id string) (*Tender, error) {
 	var t Tender
 	ok, err := getObj(stub, &t, objTender, id)
@@ -226,7 +230,60 @@ func loadTender(stub shim.ChaincodeStubInterface, id string) (*Tender, error) {
 	if !ok {
 		return nil, fmt.Errorf("tender %s not found", id)
 	}
+	a, err := loadAward(stub, id)
+	if err != nil {
+		return nil, err
+	}
+	t.OfficialEstimate, t.NonResponsive = a.OfficialEstimate, a.NonResponsive
+	t.WinnerBidderID, t.WinningPrice, t.StandstillEndsAt = a.WinnerBidderID, a.WinningPrice, a.StandstillEndsAt
+	t.AwardedAt, t.ContractedAt, t.PerformanceSecRef = a.AwardedAt, a.ContractedAt, a.PerformanceSecRef
+	if a.Status != "" {
+		t.Status = a.Status
+	}
+	if a.Status == StAwardProposed {
+		cps, err := listComplaints(stub, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range cps {
+			if c.Status == CpOpen {
+				t.OpenComplaints++
+			}
+		}
+		if t.OpenComplaints > 0 {
+			t.Status = StUnderReview
+		}
+	}
 	return &t, nil
+}
+
+// loadAward returns the AWARD record; a tender published before the split has none (empty award).
+func loadAward(stub shim.ChaincodeStubInterface, id string) (*Award, error) {
+	a := Award{TenderID: id, NonResponsive: []string{}}
+	if _, err := getObj(stub, &a, objAward, id); err != nil {
+		return nil, err
+	}
+	if a.NonResponsive == nil {
+		a.NonResponsive = []string{}
+	}
+	return &a, nil
+}
+
+func saveAward(stub shim.ChaincodeStubInterface, a *Award) error {
+	a.DocType = objAward
+	if a.NonResponsive == nil {
+		a.NonResponsive = []string{}
+	}
+	return putObj(stub, a, objAward, a.TenderID)
+}
+
+// awardOf copies the award-stage fields of the merged view; the caller sets Status.
+func awardOf(t *Tender) *Award {
+	return &Award{
+		TenderID: t.TenderID, OfficialEstimate: t.OfficialEstimate, NonResponsive: t.NonResponsive,
+		WinnerBidderID: t.WinnerBidderID, WinningPrice: t.WinningPrice, StandstillEndsAt: t.StandstillEndsAt,
+		AwardedAt: t.AwardedAt, ContractedAt: t.ContractedAt, PerformanceSecRef: t.PerformanceSecRef,
+	}
 }
 
 // setKeyPolicy sets a serialized key-level endorsement policy on a composite key.
@@ -262,8 +319,8 @@ func nOutOf(n int32, rules ...*common.SignaturePolicy) *common.SignaturePolicy {
 	return &common.SignaturePolicy{Type: &common.SignaturePolicy_NOutOf_{NOutOf: &common.SignaturePolicy_NOutOf{N: n, Rules: rules}}}
 }
 
-// setAwardPolicy replaces the TENDER key-level policy with PE AND BPPA AND (CAG OR ACC), all as
-// peers. statebased can only AND orgs, so the SignaturePolicyEnvelope is assembled directly.
+// setAwardPolicy sets the AWARD key-level policy PE AND BPPA AND (CAG OR ACC), all as peers.
+// statebased can only AND orgs, so the SignaturePolicyEnvelope is assembled directly.
 func setAwardPolicy(stub shim.ChaincodeStubInterface, peMSP, tenderID string) error {
 	var ids []*msp.MSPPrincipal
 	for _, id := range []string{peMSP, MSPBPPA, MSPCAG, MSPACC} {
@@ -280,12 +337,17 @@ func setAwardPolicy(stub shim.ChaincodeStubInterface, peMSP, tenderID string) er
 	if err != nil {
 		return err
 	}
-	return setKeyPolicy(stub, pol, objTender, tenderID)
+	return setKeyPolicy(stub, pol, objAward, tenderID)
 }
 
+// saveTender stores the pre-award part of the tender; award-stage fields live under the AWARD key.
 func saveTender(stub shim.ChaincodeStubInterface, t *Tender) error {
-	t.DocType = objTender
-	return putObj(stub, t, objTender, t.TenderID)
+	rec := *t
+	rec.DocType = objTender
+	rec.OfficialEstimate, rec.NonResponsive = 0, []string{}
+	rec.WinnerBidderID, rec.WinningPrice, rec.StandstillEndsAt, rec.OpenComplaints = "", 0, 0, 0
+	rec.AwardedAt, rec.ContractedAt, rec.PerformanceSecRef = 0, 0, ""
+	return putObj(stub, rec, objTender, rec.TenderID)
 }
 
 func loadBid(stub shim.ChaincodeStubInterface, tid, bidder string) (*Bid, error) {
@@ -473,6 +535,10 @@ func (c *ProcureContract) PublishTender(ctx contractapi.TransactionContextInterf
 	if openingAt < closingAt {
 		return fmt.Errorf("openingAt must not be before closingAt")
 	}
+	if a.MSP == MSPBPPA || a.MSP == MSPCAG || a.MSP == MSPACC {
+		// The award policy needs the PE as an org distinct from the oversight bodies, or its principals collapse.
+		return fmt.Errorf("MSP %s is an oversight body and cannot be a procuring entity", a.MSP)
+	}
 	stub := ctx.GetStub()
 	var existing Tender
 	if found, err := getObj(stub, &existing, objTender, tenderID); err != nil {
@@ -489,23 +555,15 @@ func (c *ProcureContract) PublishTender(ctx contractapi.TransactionContextInterf
 	if err := saveTender(stub, t); err != nil {
 		return err
 	}
-	// State-based endorsement: the PE's peers and the regulator's (BPPA) peers must both endorse.
-	ep, err := statebased.NewStateEP(nil)
-	if err != nil {
+	// TENDER key-level policy: the PE's peers and the regulator's (BPPA) peers must both endorse.
+	if err := setOrgsPolicy(stub, objTender, []string{tenderID}, a.MSP, MSPBPPA); err != nil {
 		return err
 	}
-	if err := ep.AddOrgs(statebased.RoleTypePeer, a.MSP, MSPBPPA); err != nil {
+	// AWARD key (report 5.4): created now so that its strict policy exists before any award step.
+	if err := saveAward(stub, &Award{TenderID: tenderID}); err != nil {
 		return err
 	}
-	pol, err := ep.Policy()
-	if err != nil {
-		return err
-	}
-	k, err := ckey(stub, objTender, tenderID)
-	if err != nil {
-		return err
-	}
-	if err := stub.SetStateValidationParameter(k, pol); err != nil {
+	if err := setAwardPolicy(stub, a.MSP, tenderID); err != nil {
 		return err
 	}
 	return emit(ctx, EvtTenderPublished, map[string]any{"tenderID": tenderID, "peMSP": a.MSP, "closingAt": closingAt, "openingAt": openingAt, "docHash": docHash})
@@ -917,7 +975,7 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 	}
 	// ---- all checks passed; writes start here ----
 	nr := sortedUnique(nonResponsive)
-	t.OfficialEstimate, t.NonResponsive = officialEstimate, nr
+	award := &Award{TenderID: tenderID, OfficialEstimate: officialEstimate, NonResponsive: nr}
 	for i := range bids {
 		b := &bids[i]
 		if b.Status == BsCommitted {
@@ -950,14 +1008,14 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 		cands = append(cands, b)
 	}
 	if len(cands) == 0 {
-		t.Status = StFailed
+		award.Status = StFailed
 		if err := raiseFlag(stub, tenderID, FlagNoResponsiveBid, tenderID, "no responsive bid", ts); err != nil {
 			return err
 		}
-		if err := saveTender(stub, t); err != nil {
+		if err := saveAward(stub, award); err != nil {
 			return err
 		}
-		return emit(ctx, EvtEvaluationFinalized, map[string]any{"tenderID": tenderID, "status": t.Status})
+		return emit(ctx, EvtEvaluationFinalized, map[string]any{"tenderID": tenderID, "status": award.Status})
 	}
 	win := cands[0]
 	minP, maxP := cands[0].Price, cands[0].Price
@@ -973,7 +1031,7 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 			maxP = b.Price
 		}
 	}
-	t.WinnerBidderID, t.WinningPrice, t.Status = win.BidderID, win.Price, StEvaluated
+	award.WinnerBidderID, award.WinningPrice, award.Status = win.BidderID, win.Price, StEvaluated
 	// integer-only percentage checks (prices and estimate are bounded by MaxAmount)
 	if win.Price*100 < officialEstimate*(100-AbnormallyLowPct) {
 		if err := raiseFlag(stub, tenderID, FlagAbnormallyLow, win.BidderID, fmt.Sprintf("price %d is below %d%% of estimate %d", win.Price, 100-AbnormallyLowPct, officialEstimate), ts); err != nil {
@@ -990,15 +1048,10 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 			return err
 		}
 	}
-	if err := saveTender(stub, t); err != nil {
+	if err := saveAward(stub, award); err != nil { // AWARD key: PE AND BPPA AND (CAG OR ACC)
 		return err
 	}
-	// Award stage (R9-R13): award fields live in the TENDER record, so from here on its key needs
-	// PE AND BPPA AND (CAG OR ACC) (report 5.4).
-	if err := setAwardPolicy(stub, t.PEMSP, tenderID); err != nil {
-		return err
-	}
-	return emit(ctx, EvtEvaluationFinalized, map[string]any{"tenderID": tenderID, "status": t.Status, "winnerBidderID": win.BidderID, "winningPrice": win.Price})
+	return emit(ctx, EvtEvaluationFinalized, map[string]any{"tenderID": tenderID, "status": award.Status, "winnerBidderID": win.BidderID, "winningPrice": win.Price})
 }
 
 // ---------------------------------------------------------------------------
@@ -1021,11 +1074,12 @@ func (c *ProcureContract) ApproveAward(ctx contractapi.TransactionContextInterfa
 	if err != nil {
 		return err
 	}
-	t.Status, t.StandstillEndsAt = StAwardProposed, ts+StandstillPeriod
-	if err := saveTender(stub, t); err != nil {
+	award := awardOf(t)
+	award.Status, award.StandstillEndsAt = StAwardProposed, ts+StandstillPeriod
+	if err := saveAward(stub, award); err != nil {
 		return err
 	}
-	return emit(ctx, EvtNotificationOfIntention, map[string]any{"tenderID": tenderID, "winnerBidderID": t.WinnerBidderID, "winningPrice": t.WinningPrice, "standstillEndsAt": t.StandstillEndsAt})
+	return emit(ctx, EvtNotificationOfIntention, map[string]any{"tenderID": tenderID, "winnerBidderID": award.WinnerBidderID, "winningPrice": award.WinningPrice, "standstillEndsAt": award.StandstillEndsAt})
 }
 
 // FileComplaint (R11) files a complaint during the standstill period. Caller: a BIDDER with a bid.
@@ -1072,12 +1126,8 @@ func (c *ProcureContract) FileComplaint(ctx contractapi.TransactionContextInterf
 		return err
 	}
 	// COMPLAINT key-level policy BPPA AND CAG (report 5.4): appeals are recorded independently.
+	// Nothing else is written: UNDER_REVIEW is derived from the OPEN complaints, so filing never needs the PE's peer.
 	if err := setOrgsPolicy(stub, objComplaint, []string{tenderID, complaintID}, MSPBPPA, MSPCAG); err != nil {
-		return err
-	}
-	t.OpenComplaints++
-	t.Status = StUnderReview
-	if err := saveTender(stub, t); err != nil {
 		return err
 	}
 	return emit(ctx, EvtComplaintFiled, map[string]any{"tenderID": tenderID, "complaintID": complaintID, "bidderID": a.BidderID})
@@ -1121,39 +1171,39 @@ func (c *ProcureContract) ResolveComplaint(ctx contractapi.TransactionContextInt
 	if err := putObj(stub, cp, objComplaint, tenderID, complaintID); err != nil {
 		return err
 	}
-	// COMPLAINT key-level policy BPPA AND CAG (report 5.4): appeals are recorded independently.
-	if err := setOrgsPolicy(stub, objComplaint, []string{tenderID, complaintID}, MSPBPPA, MSPCAG); err != nil {
+	// The COMPLAINT key keeps the BPPA AND CAG policy set when it was filed.
+	others, err := listComplaints(stub, tenderID)
+	if err != nil {
 		return err
+	}
+	status := StAwardProposed
+	for i := range others {
+		o := &others[i]
+		// Range queries do not see this tx's own writes, so the complaint just
+		// decided still reads as OPEN here: skip it.
+		if o.ComplaintID == complaintID || o.Status != CpOpen {
+			continue
+		}
+		if decision == DecisionUpheld {
+			o.Status, o.ResolvedAt = CpMoot, ts
+			if err := putObj(stub, o, objComplaint, tenderID, o.ComplaintID); err != nil {
+				return err
+			}
+		} else {
+			status = StUnderReview
+		}
 	}
 	if decision == DecisionUpheld {
-		others, err := listComplaints(stub, tenderID)
-		if err != nil {
+		// Reverting the award is the one write that needs the AWARD policy (PE AND BPPA AND (CAG OR ACC)).
+		award := awardOf(t)
+		award.Status, award.NonResponsive = "", []string{}
+		award.WinnerBidderID, award.WinningPrice, award.StandstillEndsAt = "", 0, 0
+		if err := saveAward(stub, award); err != nil {
 			return err
 		}
-		for i := range others {
-			o := &others[i]
-			// Range queries do not see this tx's own writes, so the complaint just
-			// decided still reads as OPEN here: skip it or it would be overwritten as MOOT.
-			if o.ComplaintID != complaintID && o.Status == CpOpen {
-				o.Status, o.ResolvedAt = CpMoot, ts
-				if err := putObj(stub, o, objComplaint, tenderID, o.ComplaintID); err != nil {
-					return err
-				}
-			}
-		}
-		t.Status, t.OpenComplaints = StOpened, 0
-		t.WinnerBidderID, t.WinningPrice, t.StandstillEndsAt = "", 0, 0
-		t.NonResponsive = []string{}
-	} else {
-		t.OpenComplaints--
-		if t.OpenComplaints == 0 {
-			t.Status = StAwardProposed
-		}
+		status = StOpened
 	}
-	if err := saveTender(stub, t); err != nil {
-		return err
-	}
-	return emit(ctx, EvtComplaintResolved, map[string]any{"tenderID": tenderID, "complaintID": complaintID, "decision": decision, "status": t.Status})
+	return emit(ctx, EvtComplaintResolved, map[string]any{"tenderID": tenderID, "complaintID": complaintID, "decision": decision, "status": status})
 }
 
 // FinalizeAward (R13) issues the notification of award. Caller: anyone, after the standstill
@@ -1174,14 +1224,13 @@ func (c *ProcureContract) FinalizeAward(ctx contractapi.TransactionContextInterf
 	if ts < t.StandstillEndsAt {
 		return fmt.Errorf("standstill period has not ended yet")
 	}
-	if t.OpenComplaints != 0 {
-		return fmt.Errorf("%d complaint(s) still open", t.OpenComplaints)
-	}
-	t.Status, t.AwardedAt = StAwarded, ts
-	if err := saveTender(stub, t); err != nil {
+	// no OPEN complaint remains: otherwise the derived status would be UNDER_REVIEW and requireStatus would have failed
+	award := awardOf(t)
+	award.Status, award.AwardedAt = StAwarded, ts
+	if err := saveAward(stub, award); err != nil {
 		return err
 	}
-	return emit(ctx, EvtNOAIssued, map[string]any{"tenderID": tenderID, "winnerBidderID": t.WinnerBidderID, "winningPrice": t.WinningPrice, "awardedAt": ts})
+	return emit(ctx, EvtNOAIssued, map[string]any{"tenderID": tenderID, "winnerBidderID": award.WinnerBidderID, "winningPrice": award.WinningPrice, "awardedAt": ts})
 }
 
 // ---------------------------------------------------------------------------
@@ -1214,8 +1263,9 @@ func (c *ProcureContract) RecordPerformanceSecurity(ctx contractapi.TransactionC
 	if ts > t.AwardedAt+PerformanceSecurityDeadline {
 		return fmt.Errorf("performance security deadline passed")
 	}
-	t.Status, t.ContractedAt, t.PerformanceSecRef = StContracted, ts, ref
-	if err := saveTender(stub, t); err != nil {
+	award := awardOf(t)
+	award.Status, award.ContractedAt, award.PerformanceSecRef = StContracted, ts, ref
+	if err := saveAward(stub, award); err != nil {
 		return err
 	}
 	return emit(ctx, EvtPerformanceSecurityRecorded, map[string]any{"tenderID": tenderID, "ref": ref, "amount": amount})

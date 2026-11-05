@@ -191,6 +191,23 @@ type Tender struct {
 	PerformanceSecRef  string      `json:"performanceSecurityRef"`
 }
 
+// Award holds the award-stage state of a tender under its own key AWARD(tenderID), which carries the
+// strict key-level endorsement policy PE AND BPPA AND (CAG OR ACC). Status is empty until
+// FinalizeEvaluation (R9); the TENDER record never holds award-stage data. GetTender merges both.
+type Award struct {
+	DocType           string   `json:"docType"`
+	TenderID          string   `json:"tenderID"`
+	Status            string   `json:"status"` // "", EVALUATED, AWARD_PROPOSED, AWARDED, CONTRACTED or FAILED
+	OfficialEstimate  int64    `json:"officialEstimate"`
+	NonResponsive     []string `json:"nonResponsive"`
+	WinnerBidderID    string   `json:"winnerBidderID"`
+	WinningPrice      int64    `json:"winningPrice"`
+	StandstillEndsAt  int64    `json:"standstillEndsAt"`
+	AwardedAt         int64    `json:"awardedAt"`
+	ContractedAt      int64    `json:"contractedAt"`
+	PerformanceSecRef string   `json:"performanceSecurityRef"`
+}
+
 // Bidder is a registered bidder.
 type Bidder struct {
 	DocType         string `json:"docType"`
