@@ -1,6 +1,7 @@
 package sealed
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,7 +34,8 @@ func secretPath(dir, tenderID, bidderID string) (string, error) {
 			return "", fmt.Errorf("invalid identifier %q for secret file name", v)
 		}
 	}
-	return filepath.Join(dir, tenderID+"-"+bidderID+".json"), nil
+	// Hex-encode both IDs so that ("A-B","C") and ("A","B-C") cannot share a file.
+	return filepath.Join(dir, hex.EncodeToString([]byte(tenderID))+"-"+hex.EncodeToString([]byte(bidderID))+".json"), nil
 }
 
 // SaveSecret writes <dir>/<tender>-<bidder>.json with mode 0600 (dir 0700).
@@ -47,6 +49,11 @@ func SaveSecret(dir string, s Secret, force bool) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	if st, err := os.Stat(dir); err != nil {
+		return err
+	} else if st.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("secret directory %s has group/world permissions %v; run chmod 700 on it or choose another --secrets directory", dir, st.Mode().Perm())
+	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
@@ -59,11 +66,15 @@ func SaveSecret(dir string, s Secret, force bool) error {
 		if err != nil {
 			return err
 		}
-		if _, err := f.Write(data); err != nil {
-			f.Close()
-			return err
+		_, werr := f.Write(data)
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
 		}
-		return f.Close()
+		if werr != nil {
+			os.Remove(path) // never leave a truncated secret behind
+			return werr
+		}
+		return nil
 	}
 	tmp, err := os.CreateTemp(dir, ".secret-*")
 	if err != nil {

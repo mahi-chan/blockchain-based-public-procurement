@@ -1,6 +1,7 @@
 package sealed
 
 import (
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if err := SaveSecret(dir, s, false); err != nil {
 		t.Fatal(err)
 	}
-	st, err := os.Stat(filepath.Join(dir, "T1-B001.json"))
+	st, err := os.Stat(filepath.Join(dir, hex.EncodeToString([]byte("T1"))+"-"+hex.EncodeToString([]byte("B001"))+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +37,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 }
 
 func TestSealRefusesToOverwriteSecret(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "s")
 	s := sample()
 	if err := SaveSecret(dir, s, false); err != nil {
 		t.Fatal(err)
@@ -61,7 +62,7 @@ func TestSealRefusesToOverwriteSecret(t *testing.T) {
 }
 
 func TestSaveSecretRejectsPathTraversal(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "s")
 	s := sample()
 	s.TenderID = "../evil"
 	if err := SaveSecret(dir, s, false); err == nil {
@@ -83,5 +84,46 @@ func TestSecretStringHidesSalt(t *testing.T) {
 	out := sample().String()
 	if strings.Contains(out, testSalt) {
 		t.Fatal("String() leaks the salt")
+	}
+}
+
+func TestSecretNamesDoNotCollide(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "s")
+	a := Secret{TenderID: "A-B", BidderID: "C", Price: 1, Salt: testSalt}
+	b := Secret{TenderID: "A", BidderID: "B-C", Price: 2, Salt: testSalt}
+	if err := SaveSecret(dir, a, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSecret(dir, b, false); err != nil {
+		t.Fatalf("distinct (tender,bidder) pairs must not share a file: %v", err)
+	}
+	ga, _ := LoadSecret(dir, "A-B", "C")
+	gb, _ := LoadSecret(dir, "A", "B-C")
+	if ga.Price != 1 || gb.Price != 2 {
+		t.Fatalf("got %+v %+v", ga, gb)
+	}
+}
+
+func TestLooseSecretDirRefused(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "loose")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := SaveSecret(dir, sample(), false)
+	if err == nil || !strings.Contains(err.Error(), "permissions") {
+		t.Fatalf("err = %v", err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
+		t.Fatal("a secret was written into a group/world accessible directory")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSecret(dir, sample(), false); err != nil {
+		t.Fatal(err)
 	}
 }

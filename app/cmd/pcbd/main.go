@@ -20,9 +20,15 @@ const maxAmount = int64(1_000_000_000_000_000)
 
 const estimateBidder = "ESTIMATE"
 
+// notInSealMsg is part of the error GetInclusionProof returns for an unknown
+// commitment ("commitment not in the seal of tender %s", chaincode/contract.go).
+// TestNotInSealMessageMatchesChaincode pins it to the chaincode source.
+const notInSealMsg = "not in the seal"
+
 // ledger is the part of fabric.Session the commands use (faked in tests).
 type ledger interface {
 	Submit(fn string, args ...string) ([]byte, error)
+	SubmitWithOrgs(orgs []string, fn string, args ...string) ([]byte, error)
 	Evaluate(fn string, args ...string) ([]byte, error)
 	Close()
 }
@@ -65,7 +71,11 @@ Global flags (each also settable by environment variable):
   --secrets <dir>   local directory for bid secrets (PCBD_SECRETS, default ./.pcbd)
 
 Commands:
-  invoke <Fn> [args...]    submit a transaction and wait for it to commit
+  invoke [--endorsers org1,org2] <Fn> [args...]
+                           submit a transaction and wait for it to commit; --endorsers forces the
+                           endorsing orgs (fallback if discovery misses a key-level policy).
+                           Do not pass secrets (salts) through invoke: use reveal and
+                           finalize-evaluation, which read them from the secret store.
   query <Fn> [args...]     evaluate a read-only function
   commit-estimate --tender T --estimate E [--force]
                            commit to the official estimate; saves the salt locally
@@ -73,6 +83,8 @@ Commands:
                            commit to a bid (bidder ID from the certificate); saves the salt locally
   reveal --tender T [--bidder B]
                            reveal a bid from the saved secret (RevealBid)
+  finalize-evaluation --tender T [--non-responsive B1,B2] [--endorsers org1,org2]
+                           open the estimate commitment from the saved secret (FinalizeEvaluation)
   verify-bid --tender T --commitment C
                            check a commitment against the sealed Merkle root
   flags <tender>           list transparency flags raised on a tender
@@ -122,7 +134,7 @@ func run(args []string, stdout, stderr io.Writer, d deps) int {
 		return 0
 	}
 	switch cmd {
-	case "invoke", "query", "commit-estimate", "commit-bid", "reveal", "verify-bid", "flags":
+	case "invoke", "query", "commit-estimate", "commit-bid", "reveal", "finalize-evaluation", "verify-bid", "flags":
 	default:
 		fmt.Fprintf(stderr, "pcbd: unknown command %q\n\n%s", cmd, usageText)
 		return 2
@@ -143,6 +155,8 @@ func run(args []string, stdout, stderr io.Writer, d deps) int {
 		err = c.commitBid(cargs)
 	case "reveal":
 		err = c.reveal(cargs)
+	case "finalize-evaluation":
+		err = c.finalizeEvaluation(cargs)
 	case "verify-bid":
 		err = c.verifyBid(cargs)
 	case "flags":
@@ -185,13 +199,26 @@ func (c *cli) callFn(submit bool, args []string) error {
 	if len(args) == 0 {
 		return usageError("invoke/query need a function name, e.g. query GetTender T1")
 	}
+	var endorsers []string
+	if submit && strings.HasPrefix(args[0], "--endorsers") {
+		list, rest, err := parseEndorsers(args)
+		if err != nil {
+			return err
+		}
+		endorsers, args = list, rest
+		if len(args) == 0 {
+			return usageError("invoke --endorsers needs a function name after it")
+		}
+	}
 	l, err := c.d.connect(c.network, c.as)
 	if err != nil {
 		return err
 	}
 	defer l.Close()
 	var res []byte
-	if submit {
+	if len(endorsers) > 0 {
+		res, err = l.SubmitWithOrgs(endorsers, args[0], args[1:]...)
+	} else if submit {
 		res, err = l.Submit(args[0], args[1:]...)
 	} else {
 		res, err = l.Evaluate(args[0], args[1:]...)
@@ -201,6 +228,28 @@ func (c *cli) callFn(submit bool, args []string) error {
 	}
 	c.printResult(res)
 	return nil
+}
+
+// parseEndorsers accepts "--endorsers a,b" or "--endorsers=a,b" at the start of args.
+func parseEndorsers(args []string) (list, rest []string, err error) {
+	var val string
+	switch {
+	case strings.HasPrefix(args[0], "--endorsers="):
+		val, rest = strings.TrimPrefix(args[0], "--endorsers="), args[1:]
+	case args[0] == "--endorsers" && len(args) > 1:
+		val, rest = args[1], args[2:]
+	default:
+		return nil, nil, usageError("--endorsers needs a comma separated list of orgs, e.g. --endorsers lged,bppa,bcc")
+	}
+	for _, o := range strings.Split(val, ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			list = append(list, o)
+		}
+	}
+	if len(list) == 0 {
+		return nil, nil, usageError("--endorsers list is empty")
+	}
+	return list, rest, nil
 }
 
 func (c *cli) printResult(res []byte) {
@@ -302,6 +351,11 @@ func (c *cli) reveal(args []string) error {
 	if err != nil {
 		return err
 	}
+	// A wrong reveal by the bidder is irreversible (rule R8 marks the bid INVALID),
+	// so refuse locally if the stored fields do not reproduce the stored commitment.
+	if got := sealed.BidCommitment(sec.TenderID, sec.BidderID, sec.Price, sec.Salt); got != sec.Commitment {
+		return fmt.Errorf("the saved secret for %s/%s is inconsistent with its commitment; refusing to reveal (it would mark the bid INVALID)", tender, bidder)
+	}
 	l, err := c.d.connect(c.network, c.as)
 	if err != nil {
 		return err
@@ -335,7 +389,7 @@ func (c *cli) verifyBid(args []string) error {
 	defer l.Close()
 	proof, err := l.Evaluate("GetInclusionProof", tender, commitment)
 	if err != nil {
-		if strings.Contains(fabric.ErrorMessage(err), "not in the seal") {
+		if strings.Contains(fabric.ErrorMessage(err), notInSealMsg) {
 			fmt.Fprintln(c.out, "included: false")
 			return nil
 		}
@@ -373,5 +427,59 @@ func (c *cli) flags(args []string) error {
 	for _, f := range list {
 		fmt.Fprintf(c.out, "%s %s %s\n", f.Code, f.Subject, f.Detail)
 	}
+	return nil
+}
+
+func (c *cli) finalizeEvaluation(args []string) error {
+	var tender, nonResp, endorsers string
+	if err := c.subFlags("finalize-evaluation", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&tender, "tender", "", "")
+		fs.StringVar(&nonResp, "non-responsive", "", "")
+		fs.StringVar(&endorsers, "endorsers", "", "")
+	}); err != nil {
+		return err
+	}
+	if tender == "" {
+		return usageError("finalize-evaluation: --tender is required")
+	}
+	sec, err := sealed.LoadSecret(c.secrets, tender, estimateBidder)
+	if err != nil {
+		return err
+	}
+	if sealed.EstimateCommitment(sec.TenderID, sec.Price, sec.Salt) != sec.Commitment {
+		return fmt.Errorf("the saved estimate secret for %s is inconsistent with its commitment; refusing to submit", tender)
+	}
+	list := []string{}
+	for _, b := range strings.Split(nonResp, ",") {
+		if b = strings.TrimSpace(b); b != "" {
+			list = append(list, b)
+		}
+	}
+	listJSON, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	var orgs []string
+	for _, o := range strings.Split(endorsers, ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			orgs = append(orgs, o)
+		}
+	}
+	l, err := c.d.connect(c.network, c.as)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	fnArgs := []string{tender, fmt.Sprint(sec.Price), sec.Salt, string(listJSON)}
+	var res []byte
+	if len(orgs) > 0 {
+		res, err = l.SubmitWithOrgs(orgs, "FinalizeEvaluation", fnArgs...)
+	} else {
+		res, err = l.Submit("FinalizeEvaluation", fnArgs...)
+	}
+	if err != nil {
+		return err
+	}
+	c.printResult(res)
 	return nil
 }

@@ -7,10 +7,14 @@
 #   DEMO-A  4 bids, opening, one wrong reveal, evaluation, award, contract, payment
 #   DEMO-B  a single bid (red flags)
 # Safe to re-run: it starts with `network.sh down` and wipes ./.pcbd.
+# Every outcome is asserted; the script exits non-zero (and never prints
+# DEMO COMPLETE) if one differs from the plan.
 #
-# Environment (all optional):
-#   DEMO_DAY_SECONDS  length of one "day" in seconds; must match the chaincode build (default 5)
-#   DEMO_SLACK        extra seconds between publishing and bid closing (default 45)
+# The deployed chaincode is the `demotime` build, in which one "day" is 5 seconds;
+# D below mirrors that constant (SecondsPerDay in chaincode/timescale_demo.go).
+#
+# Environment (optional):
+#   DEMO_SLACK  extra seconds between publishing and bid closing (default 45)
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -18,7 +22,7 @@ cd "$ROOT"
 
 NET="$ROOT/network"
 PCBD="$ROOT/app/bin/pcbd"
-D=${DEMO_DAY_SECONDS:-5}
+D=5 # seconds per demo day, fixed by the demotime chaincode build
 SLACK=${DEMO_SLACK:-45}
 export PCBD_NETWORK="$NET"
 export PCBD_SECRETS="$ROOT/.pcbd"
@@ -35,7 +39,12 @@ trap on_exit EXIT
 pc() { local who=$1; shift; "$PCBD" --as "$who" "$@"; }
 inv() { local who=$1; shift; pc "$who" invoke "$@"; }
 sha() { printf '%s' "$1" | sha256sum | cut -c1-64; }
-salt_of() { jq -r .Salt "$PCBD_SECRETS/$1-$2.json"; }
+
+# expect <actual> <expected> <label>: abort the demo if an outcome differs from the plan.
+expect() {
+  if [ "$1" != "$2" ]; then die "$3: expected '$2' but got '$1'"; fi
+  echo "    ok: $3 = $2"
+}
 
 # wait_until <unix time> <what>: sleep until the clock is strictly past the deadline.
 wait_until() {
@@ -45,7 +54,7 @@ wait_until() {
   while [ "$(date +%s)" -le "$ts" ]; do sleep 1; done
 }
 
-say "Checking prerequisites"
+say "Checking prerequisites and building the pcbd CLI"
 export PATH="$HOME/.local/go/bin:$HOME/fabric/bin:$PATH"
 if [ -f "$NET/env.sh" ]; then
   set +u
@@ -59,6 +68,9 @@ done
 docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon (is it running, and is your user in the docker group?)"
 peer version >/dev/null 2>&1 || die "'peer version' failed; install the Fabric binaries (Phase 0)"
 [ -x "$NET/network.sh" ] || die "$NET/network.sh is missing or not executable (Phases 1-3 not applied?)"
+(cd app && go build -o bin/pcbd ./cmd/pcbd)
+rm -rf "$PCBD_SECRETS"
+echo "    pcbd built, old bid secrets cleared"
 
 say "Starting from a clean slate: network down, up, channel, enroll, deploy chaincode (demo time scale)"
 "$NET/network.sh" down
@@ -67,20 +79,22 @@ say "Starting from a clean slate: network down, up, channel, enroll, deploy chai
 "$NET/network.sh" enroll
 "$NET/network.sh" deploy demo
 
-say "Building the pcbd CLI and clearing old bid secrets"
-(cd app && go build -o bin/pcbd ./cmd/pcbd)
-rm -rf "$PCBD_SECRETS"
-
 say "BPPA registrar registers bidders B001-B004"
 for n in 1 2 3 4; do
   id="B00$n"
-  cert=$(ls "$NET/organizations/peerOrganizations/bppa.pcbd.bd/users/bidder$n@bppa.pcbd.bd/msp/signcerts/"*.pem | head -n 1)
+  cert=""
+  for f in "$NET/organizations/peerOrganizations/bppa.pcbd.bd/users/bidder$n@bppa.pcbd.bd/msp/signcerts/"*.pem; do
+    cert=$f
+    break
+  done
+  [ -f "$cert" ] || die "no certificate found for bppa/bidder$n (was 'network.sh enroll' run?)"
   fp=$(openssl x509 -in "$cert" -outform DER | sha256sum | cut -c1-64)
   inv bppa/registrar1 RegisterBidder "$id" "$(sha "REG-$id")" "$fp" >/dev/null
   echo "    registered $id"
 done
 
 LAST_CLOSING=0
+LAST_COMMIT=""
 # publish <tender> <estimate>: PE commits to the estimate and publishes an RFQ (min 3 bidders).
 publish() {
   local t=$1 est=$2 commit closing
@@ -95,6 +109,7 @@ bid() {
   local t=$1 who=$2 price=$3 commit
   commit=$(pc "$who" commit-bid --tender "$t" --price "$price")
   inv "$who" SubmitBid "$t" "$commit" "ipfs://demo/$t/${who#*/}" >/dev/null
+  LAST_COMMIT=$commit
   echo "    $who submitted a sealed bid"
 }
 
@@ -103,6 +118,7 @@ publish DEMO-A 1000000
 CLOSE_A=$LAST_CLOSING
 say "Four bidders submit sealed bids to DEMO-A (only commitments go on chain)"
 bid DEMO-A bppa/bidder1 950000
+COMMIT_B001=$LAST_COMMIT
 bid DEMO-A bppa/bidder2 1200000
 bid DEMO-A bppa/bidder3 700000
 bid DEMO-A bppa/bidder4 900000
@@ -123,50 +139,90 @@ if [ "$CLOSE_B" -gt "$last" ]; then last=$CLOSE_B; fi
 wait_until "$last" "the bid deadline"
 inv civil/public CloseTender DEMO-A >/dev/null
 inv civil/public CloseTender DEMO-B >/dev/null
-echo "    DEMO-A seal root: $(pc civil/public query GetSeal DEMO-A | jq -r .root)"
-commit_b001=$(jq -r .Commitment "$PCBD_SECRETS/DEMO-A-B001.json")
-echo "    B001 bid on the public seal: $(pc civil/public verify-bid --tender DEMO-A --commitment "$commit_b001")"
+seal_json=$(pc civil/public query GetSeal DEMO-A)
+seal_root=$(jq -r .root <<<"$seal_json")
+echo "    DEMO-A seal root: $seal_root"
+included=$(pc civil/public verify-bid --tender DEMO-A --commitment "$COMMIT_B001")
+expect "$included" "included: true" "B001 bid on the public seal"
 
 say "Tender opening committee approves opening of DEMO-A (3 members from LGED and CAG)"
 wait_until "$((CLOSE_A + D))" "the opening time"
 inv lged/toc1 ApproveOpening DEMO-A >/dev/null
 inv lged/toc2 ApproveOpening DEMO-A >/dev/null
 inv cag/toc-cag ApproveOpening DEMO-A >/dev/null
-echo "    DEMO-A status: $(pc civil/public query GetTender DEMO-A | jq -r .status)"
+tender_a=$(pc civil/public query GetTender DEMO-A)
+status=$(jq -r .status <<<"$tender_a")
+expect "$status" "OPENED" "DEMO-A status after 3 approvals"
 
 say "Bidders reveal; B004 reveals a wrong price and is marked INVALID"
 for n in 1 2 3; do
-  echo "    B00$n reveal: $(pc "bppa/bidder$n" reveal --tender DEMO-A)"
+  r=$(pc "bppa/bidder$n" reveal --tender DEMO-A)
+  expect "$r" "REVEALED" "B00$n reveal"
 done
-echo "    B004 reveal with wrong price: $(inv bppa/bidder4 RevealBid DEMO-A B004 900001 "$(salt_of DEMO-A B004)")"
+# Deliberate negative case with a dummy salt, so nothing secret goes through argv.
+dummy_salt=$(printf 'ab%.0s' $(seq 1 32))
+r=$(inv bppa/bidder4 RevealBid DEMO-A B004 900001 "$dummy_salt")
+expect "$r" "INVALID" "B004 reveal with wrong price"
 
-say "TEC chair opens the estimate commitment and finalises the evaluation"
-inv lged/tec1 FinalizeEvaluation DEMO-A 1000000 "$(salt_of DEMO-A ESTIMATE)" '[]' >/dev/null
-echo "    evaluated: $(pc civil/public query GetTender DEMO-A | jq -r '"winner=\(.winnerBidderID) price=\(.winningPrice)"')"
+say "TEC chair opens the estimate commitment (read from the local secret store) and finalises the evaluation"
+pc lged/tec1 finalize-evaluation --tender DEMO-A >/dev/null
+tender_a=$(pc civil/public query GetTender DEMO-A)
+winner=$(jq -r .winnerBidderID <<<"$tender_a")
+wprice=$(jq -r .winningPrice <<<"$tender_a")
+expect "$winner" "B003" "DEMO-A winner"
+expect "$wprice" "700000" "DEMO-A winning price"
 
 say "HOPE approves the award; standstill period runs; award is finalised; bank records performance security"
 inv lged/hope1 ApproveAward DEMO-A >/dev/null
-standstill_end=$(pc civil/public query GetTender DEMO-A | jq -r .standstillEndsAt)
+tender_a=$(pc civil/public query GetTender DEMO-A)
+standstill_end=$(jq -r .standstillEndsAt <<<"$tender_a")
+case "$standstill_end" in
+  '' | *[!0-9]*) die "standstillEndsAt is not numeric: '$standstill_end'" ;;
+esac
+[ "$standstill_end" -gt 0 ] || die "standstillEndsAt is not set after ApproveAward"
 wait_until "$standstill_end" "the standstill period"
 inv civil/public FinalizeAward DEMO-A >/dev/null
 inv bb/bank1 RecordPerformanceSecurity DEMO-A PS-1 70000 >/dev/null
-echo "    DEMO-A status: $(pc civil/public query GetTender DEMO-A | jq -r .status)"
+tender_a=$(pc civil/public query GetTender DEMO-A)
+status=$(jq -r .status <<<"$tender_a")
+expect "$status" "CONTRACTED" "DEMO-A status after performance security"
 
 say "Milestone 1: engineer and civil-society monitor approve, IBAS records the payment"
 ev=$(sha "milestone-1-evidence-DEMO-A")
 inv lged/eng1 ApproveMilestone DEMO-A 1 "$ev" >/dev/null
 inv civil/monitor1 ApproveMilestone DEMO-A 1 "$ev" >/dev/null
-echo "    milestone 1: $(pc civil/public query GetMilestone DEMO-A 1 | jq -r .status)"
+ms_json=$(pc civil/public query GetMilestone DEMO-A 1)
+ms=$(jq -r .status <<<"$ms_json")
+expect "$ms" "APPROVED" "milestone 1 after two approvals"
 inv finance/ibas1 RecordPayment DEMO-A 1 IBAS-1 >/dev/null
 
-say "Summary"
-flag_line() { pc civil/public flags "$1" | awk '{print $1 " " $2}' | paste -sd'|' | sed 's/|/ | /g'; }
-a=$(pc civil/public query GetTender DEMO-A)
-b=$(pc civil/public query GetTender DEMO-B)
-printf 'DEMO-A  status=%s  winner=%s price=%s  milestone1=%s\n' \
-  "$(jq -r .status <<<"$a")" "$(jq -r .winnerBidderID <<<"$a")" "$(jq -r .winningPrice <<<"$a")" \
-  "$(pc civil/public query GetMilestone DEMO-A 1 | jq -r .status)"
-echo "  flags: $(flag_line DEMO-A)"
-printf 'DEMO-B  status=%s\n' "$(jq -r .status <<<"$b")"
-echo "  flags: $(flag_line DEMO-B)"
+say "Summary and checks"
+flag_line() {
+  local raw
+  raw=$(pc civil/public flags "$1")
+  awk '{print $1 " " $2}' <<<"$raw" | sort | paste -sd'|' | sed 's/|/ | /g'
+}
+tender_a=$(pc civil/public query GetTender DEMO-A)
+tender_b=$(pc civil/public query GetTender DEMO-B)
+status_a=$(jq -r .status <<<"$tender_a")
+winner=$(jq -r .winnerBidderID <<<"$tender_a")
+wprice=$(jq -r .winningPrice <<<"$tender_a")
+status_b=$(jq -r .status <<<"$tender_b")
+ms_json=$(pc civil/public query GetMilestone DEMO-A 1)
+ms=$(jq -r .status <<<"$ms_json")
+flags_a=$(flag_line DEMO-A)
+flags_b=$(flag_line DEMO-B)
+
+printf 'DEMO-A  status=%s  winner=%s price=%s  milestone1=%s\n' "$status_a" "$winner" "$wprice" "$ms"
+echo "  flags: $flags_a"
+printf 'DEMO-B  status=%s\n' "$status_b"
+echo "  flags: $flags_b"
+
+expect "$status_a" "CONTRACTED" "DEMO-A status"
+expect "$winner" "B003" "DEMO-A winner"
+expect "$wprice" "700000" "DEMO-A price"
+expect "$ms" "PAID" "DEMO-A milestone 1"
+expect "$flags_a" "ABNORMALLY_LOW B003 | COMMITMENT_MISMATCH B004" "DEMO-A flags"
+expect "$status_b" "CLOSED" "DEMO-B status"
+expect "$flags_b" "BELOW_MIN_BIDDERS DEMO-B | SINGLE_BID DEMO-B" "DEMO-B flags"
 echo "DEMO COMPLETE"

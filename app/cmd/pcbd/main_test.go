@@ -22,6 +22,7 @@ type fakeLedger struct {
 	results map[string]string
 	errs    map[string]error
 	closed  bool
+	orgs    []string
 }
 
 func (f *fakeLedger) rec(submit bool, fn string, args []string) ([]byte, error) {
@@ -32,6 +33,10 @@ func (f *fakeLedger) rec(submit bool, fn string, args []string) ([]byte, error) 
 	return []byte(f.results[fn]), nil
 }
 func (f *fakeLedger) Submit(fn string, args ...string) ([]byte, error) { return f.rec(true, fn, args) }
+func (f *fakeLedger) SubmitWithOrgs(orgs []string, fn string, args ...string) ([]byte, error) {
+	f.orgs = orgs
+	return f.rec(true, fn, args)
+}
 func (f *fakeLedger) Evaluate(fn string, args ...string) ([]byte, error) {
 	return f.rec(false, fn, args)
 }
@@ -317,8 +322,98 @@ func TestFlagsPrintsOneLinePerFlag(t *testing.T) {
 func TestSecretFilesNotWorldReadable(t *testing.T) {
 	h := newHarness(t)
 	h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "commit-bid", "--tender", "T1", "--price", "9")
-	st, err := os.Stat(filepath.Join(h.secrets, "T1-B001.json"))
+	entries, err := os.ReadDir(h.secrets)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("%v %v", err, entries)
+	}
+	st, err := os.Stat(filepath.Join(h.secrets, entries[0].Name()))
 	if err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("%v %v", err, st)
+	}
+}
+
+func TestInvokeEndorsersForcesOrgs(t *testing.T) {
+	h := newHarness(t)
+	for _, form := range [][]string{{"--endorsers", "lged,bppa,bcc"}, {"--endorsers=lged,bppa,bcc"}} {
+		h.ledger.orgs = nil
+		args := append([]string{"--as", "lged/pe1", "invoke"}, form...)
+		args = append(args, "AmendTender", "T1", "h")
+		if code, _, e := h.run(args...); code != 0 {
+			t.Fatalf("%v: code %d err %q", form, code, e)
+		}
+		if strings.Join(h.ledger.orgs, ",") != "lged,bppa,bcc" {
+			t.Fatalf("%v: orgs = %v", form, h.ledger.orgs)
+		}
+		last := h.ledger.calls[len(h.ledger.calls)-1]
+		if last.fn != "AmendTender" || strings.Join(last.args, ",") != "T1,h" {
+			t.Fatalf("call %+v", last)
+		}
+	}
+	if code, _, e := h.run("--as", "lged/pe1", "invoke", "--endorsers"); code != 2 {
+		t.Fatalf("missing list: code %d err %q", code, e)
+	}
+	if code, _, _ := h.run("--as", "lged/pe1", "invoke", "--endorsers", "lged"); code != 2 {
+		t.Fatal("missing function name accepted")
+	}
+}
+
+func TestRevealRefusesInconsistentSecret(t *testing.T) {
+	h := newHarness(t)
+	salt := strings.Repeat("ab", 32)
+	sec := sealed.Secret{TenderID: "T1", BidderID: "B001", Price: 950000, Salt: salt, Commitment: sealed.BidCommitment("T1", "B001", 951000, salt)}
+	if err := sealed.SaveSecret(h.secrets, sec, false); err != nil {
+		t.Fatal(err)
+	}
+	code, _, e := h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "reveal", "--tender", "T1")
+	if code != 1 || !strings.Contains(e, "inconsistent") {
+		t.Fatalf("code %d err %q", code, e)
+	}
+	if len(h.ledger.calls) != 0 || h.user != "" {
+		t.Fatal("an inconsistent reveal must not reach the network")
+	}
+}
+
+func TestFinalizeEvaluationUsesEstimateSecret(t *testing.T) {
+	h := newHarness(t)
+	if code, _, e := h.run("--as", "lged/pe1", "--secrets", h.secrets, "commit-estimate", "--tender", "T1", "--estimate", "1000000"); code != 0 {
+		t.Fatal(e)
+	}
+	sec, _ := sealed.LoadSecret(h.secrets, "T1", "ESTIMATE")
+	code, out, e := h.run("--as", "lged/tec1", "--secrets", h.secrets, "finalize-evaluation", "--tender", "T1", "--non-responsive", "B004, B005")
+	if code != 0 {
+		t.Fatalf("code %d err %q", code, e)
+	}
+	c := h.ledger.calls[0]
+	if !c.submit || c.fn != "FinalizeEvaluation" || strings.Join(c.args, "|") != `T1|1000000|`+sec.Salt+`|["B004","B005"]` {
+		t.Fatalf("call %+v", c)
+	}
+	if strings.Contains(out+e, sec.Salt) {
+		t.Fatal("salt leaked to output")
+	}
+	h.run("--as", "lged/tec1", "--secrets", h.secrets, "finalize-evaluation", "--tender", "T1")
+	if got := h.ledger.calls[1].args[3]; got != "[]" {
+		t.Fatalf("empty list should be [], got %q", got)
+	}
+	h.run("--as", "lged/tec1", "--secrets", h.secrets, "finalize-evaluation", "--tender", "T1", "--endorsers", "lged,bppa,cag")
+	if strings.Join(h.ledger.orgs, ",") != "lged,bppa,cag" {
+		t.Fatalf("orgs %v", h.ledger.orgs)
+	}
+}
+
+func TestFinalizeEvaluationWithoutSecret(t *testing.T) {
+	h := newHarness(t)
+	code, _, e := h.run("--as", "lged/tec1", "--secrets", h.secrets, "finalize-evaluation", "--tender", "T1")
+	if code != 1 || !strings.Contains(e, "no secret") || len(h.ledger.calls) != 0 {
+		t.Fatalf("code %d err %q", code, e)
+	}
+}
+
+func TestNotInSealMessageMatchesChaincode(t *testing.T) {
+	src, err := os.ReadFile("../../../chaincode/contract.go")
+	if err != nil {
+		t.Skip("chaincode source not available: ", err)
+	}
+	if !strings.Contains(string(src), `"commitment not in the seal of tender`) || !strings.Contains("commitment not in the seal of tender", notInSealMsg) {
+		t.Fatal("chaincode GetInclusionProof message changed; update notInSealMsg in cmd/pcbd/main.go")
 	}
 }

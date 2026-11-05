@@ -102,7 +102,10 @@ func TestResolveMSPs(t *testing.T) {
 }
 
 func TestConfigDefaultsAndEnv(t *testing.T) {
-	c := ConfigFromEnv(func(string) string { return "" })
+	c, err := ConfigFromEnv(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
 	if c.Channel != "procurement" || c.Chaincode != "procurechain" || c.Contract != "" || c.PeerEndpoint != "" {
 		t.Fatalf("defaults %+v", c)
 	}
@@ -111,14 +114,22 @@ func TestConfigDefaultsAndEnv(t *testing.T) {
 		t.Fatalf("timeouts %+v", c)
 	}
 	env := map[string]string{"PCBD_CHANNEL": "other", "PCBD_PEER_ENDPOINT": "peer.example:7051", "PCBD_COMMIT_TIMEOUT": "5s"}
-	c = ConfigFromEnv(func(k string) string { return env[k] })
+	c, err = ConfigFromEnv(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
 	if c.Channel != "other" || c.PeerEndpoint != "peer.example:7051" || c.CommitTimeout != 5*time.Second {
 		t.Fatalf("env %+v", c)
 	}
-	env["PCBD_COMMIT_TIMEOUT"] = "garbage"
-	c = ConfigFromEnv(func(k string) string { return env[k] })
-	if c.CommitTimeout != 60*time.Second {
-		t.Fatal("bad duration should fall back to default")
+}
+
+func TestConfigRejectsBadTimeouts(t *testing.T) {
+	for _, bad := range []string{"garbage", "0s", "-5s", "10"} {
+		env := map[string]string{"PCBD_COMMIT_TIMEOUT": bad}
+		_, err := ConfigFromEnv(func(k string) string { return env[k] })
+		if err == nil || !strings.Contains(err.Error(), "PCBD_COMMIT_TIMEOUT") {
+			t.Errorf("%q: err = %v", bad, err)
+		}
 	}
 }
 

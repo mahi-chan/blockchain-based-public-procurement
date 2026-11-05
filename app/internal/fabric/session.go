@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,23 +44,29 @@ type Config struct {
 // ConfigFromEnv returns the defaults from the implementation plan, overridden
 // by PCBD_CHANNEL, PCBD_CHAINCODE, PCBD_CONTRACT, PCBD_PEER_ENDPOINT and
 // PCBD_{EVALUATE,ENDORSE,SUBMIT,COMMIT}_TIMEOUT (Go durations, e.g. "30s").
+// An unparsable or non-positive timeout is an error, not a silent default.
 // NetworkDir and User are left for the caller.
-func ConfigFromEnv(getenv func(string) string) Config {
+func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	str := func(key, def string) string {
 		if v := getenv(key); v != "" {
 			return v
 		}
 		return def
 	}
+	var errs []error
 	dur := func(key string, def time.Duration) time.Duration {
-		if v := getenv(key); v != "" {
-			if d, err := time.ParseDuration(v); err == nil && d > 0 {
-				return d
-			}
+		v := getenv(key)
+		if v == "" {
+			return def
 		}
-		return def
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			errs = append(errs, fmt.Errorf("%s=%q is not a positive duration such as 30s", key, v))
+			return def
+		}
+		return d
 	}
-	return Config{
+	c := Config{
 		Channel:         str("PCBD_CHANNEL", "procurement"),
 		Chaincode:       str("PCBD_CHAINCODE", "procurechain"),
 		Contract:        getenv("PCBD_CONTRACT"),
@@ -69,6 +76,7 @@ func ConfigFromEnv(getenv func(string) string) Config {
 		SubmitTimeout:   dur("PCBD_SUBMIT_TIMEOUT", 15*time.Second),
 		CommitTimeout:   dur("PCBD_COMMIT_TIMEOUT", 60*time.Second),
 	}
+	return c, errors.Join(errs...)
 }
 
 // Identity is a user's certificate and private key loaded from an MSP folder.
@@ -177,7 +185,10 @@ type Session struct {
 
 // Connect opens a session for user ("org/name") with defaults from the environment.
 func Connect(networkDir, user string) (*Session, error) {
-	cfg := ConfigFromEnv(os.Getenv)
+	cfg, err := ConfigFromEnv(os.Getenv)
+	if err != nil {
+		return nil, err
+	}
 	cfg.NetworkDir, cfg.User = networkDir, user
 	return ConnectConfig(cfg)
 }
@@ -241,10 +252,13 @@ func ConnectConfig(cfg Config) (*Session, error) {
 // Identity returns the user this session acts as.
 func (s *Session) Identity() *Identity { return s.id }
 
-// Close releases the gateway and the gRPC connection.
+// Close releases the gateway and then the gRPC connection (which this Session owns).
 func (s *Session) Close() {
 	if s.gw != nil {
-		_ = s.gw.Close() // also closes the connection it was given
+		_ = s.gw.Close() // WithClientConnection means the gateway does not own the connection
+	}
+	if s.conn != nil {
+		_ = s.conn.Close()
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"os"
@@ -17,20 +18,63 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hyperledger/fabric-protos-go-apiv2/common"
 	"github.com/hyperledger/fabric-protos-go-apiv2/gateway"
 	"github.com/hyperledger/fabric-protos-go-apiv2/peer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // fakeGateway is a minimal Fabric Gateway used to exercise the real TLS and
 // signing path of Session without a peer.
 type fakeGateway struct {
 	gateway.UnimplementedGatewayServer
-	mode string
-	seen *gateway.EvaluateRequest
+	mode      string
+	seen      *gateway.EvaluateRequest
+	endorsed  *gateway.EndorseRequest
+	submitted bool
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// envelope builds the smallest endorsed-transaction envelope the client can parse.
+func envelope(channel string, result []byte) *common.Envelope {
+	ca := must(proto.Marshal(&peer.ChaincodeAction{Response: &peer.Response{Status: 200, Payload: result}}))
+	prp := must(proto.Marshal(&peer.ProposalResponsePayload{Extension: ca}))
+	cap := must(proto.Marshal(&peer.ChaincodeActionPayload{Action: &peer.ChaincodeEndorsedAction{ProposalResponsePayload: prp}}))
+	tx := must(proto.Marshal(&peer.Transaction{Actions: []*peer.TransactionAction{{Payload: cap}}}))
+	ch := must(proto.Marshal(&common.ChannelHeader{ChannelId: channel}))
+	pl := must(proto.Marshal(&common.Payload{Header: &common.Header{ChannelHeader: ch}, Data: tx}))
+	return &common.Envelope{Payload: pl}
+}
+
+func (f *fakeGateway) Endorse(ctx context.Context, req *gateway.EndorseRequest) (*gateway.EndorseResponse, error) {
+	f.endorsed = req
+	if f.mode == "endorse-error" {
+		st, _ := status.New(codes.Aborted, "failed to endorse").WithDetails(&gateway.ErrorDetail{MspId: "BCCMSP", Message: "chaincode response 500, tender is closed"})
+		return nil, st.Err()
+	}
+	return &gateway.EndorseResponse{PreparedTransaction: envelope(req.GetChannelId(), []byte("REVEALED"))}, nil
+}
+
+func (f *fakeGateway) Submit(ctx context.Context, req *gateway.SubmitRequest) (*gateway.SubmitResponse, error) {
+	f.submitted = true
+	return &gateway.SubmitResponse{}, nil
+}
+
+func (f *fakeGateway) CommitStatus(ctx context.Context, req *gateway.SignedCommitStatusRequest) (*gateway.CommitStatusResponse, error) {
+	if f.mode == "commit-fail" {
+		return &gateway.CommitStatusResponse{Result: peer.TxValidationCode_ENDORSEMENT_POLICY_FAILURE, BlockNumber: 7}, nil
+	}
+	return &gateway.CommitStatusResponse{Result: peer.TxValidationCode_VALID, BlockNumber: 7}, nil
 }
 
 func (f *fakeGateway) Evaluate(ctx context.Context, req *gateway.EvaluateRequest) (*gateway.EvaluateResponse, error) {
@@ -99,7 +143,10 @@ func startFake(t *testing.T, fg *fakeGateway, trustedCAFile []byte) (netDir, end
 }
 
 func testConfig(netDir, endpoint string) Config {
-	c := ConfigFromEnv(func(string) string { return "" })
+	c, err := ConfigFromEnv(func(string) string { return "" })
+	if err != nil {
+		panic(err)
+	}
 	c.NetworkDir, c.User, c.PeerEndpoint = netDir, "lged/pe1", endpoint
 	return c
 }
@@ -187,5 +234,79 @@ func TestConnectMissingTLSCA(t *testing.T) {
 	_, err := ConnectConfig(testConfig(netDir, "127.0.0.1:1"))
 	if err == nil || !strings.Contains(err.Error(), "TLS CA") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func connectFake(t *testing.T, fg *fakeGateway) *Session {
+	t.Helper()
+	netDir, ep := startFake(t, fg, nil)
+	s, err := ConnectConfig(testConfig(netDir, ep))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestSessionSubmitSuccess(t *testing.T) {
+	fg := &fakeGateway{}
+	s := connectFake(t, fg)
+	got, err := s.Submit("RevealBid", "T", "B001", "5", "salt")
+	if err != nil || string(got) != "REVEALED" {
+		t.Fatalf("got %q err %v", got, err)
+	}
+	if !fg.submitted {
+		t.Fatal("transaction was not sent to the orderer")
+	}
+	if len(fg.endorsed.GetEndorsingOrganizations()) != 0 {
+		t.Fatalf("unexpected forced endorsers %v", fg.endorsed.GetEndorsingOrganizations())
+	}
+}
+
+func TestSessionSubmitWithOrgsForcesEndorsers(t *testing.T) {
+	fg := &fakeGateway{}
+	s := connectFake(t, fg)
+	if _, err := s.SubmitWithOrgs([]string{"lged", "bppa", "BCCMSP"}, "AmendTender", "T"); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(fg.endorsed.GetEndorsingOrganizations(), ",")
+	if got != "LGEDMSP,BPPAMSP,BCCMSP" {
+		t.Fatalf("endorsing orgs = %q", got)
+	}
+}
+
+func TestSessionSubmitCommitFailure(t *testing.T) {
+	s := connectFake(t, &fakeGateway{mode: "commit-fail"})
+	_, err := s.Submit("AmendTender", "T")
+	var cf *CommitFailure
+	if !errors.As(err, &cf) || cf.Code != peer.TxValidationCode_ENDORSEMENT_POLICY_FAILURE {
+		t.Fatalf("err = %v", err)
+	}
+	if msg := ErrorMessage(err); !strings.Contains(msg, "ENDORSEMENT_POLICY_FAILURE") {
+		t.Fatalf("msg = %q", msg)
+	}
+}
+
+func TestSessionSubmitEndorseError(t *testing.T) {
+	fg := &fakeGateway{mode: "endorse-error"}
+	s := connectFake(t, fg)
+	_, err := s.Submit("CloseTender", "T")
+	if err == nil || !strings.Contains(ErrorMessage(err), "tender is closed") {
+		t.Fatalf("err = %v / %q", err, ErrorMessage(err))
+	}
+	if fg.submitted {
+		t.Fatal("a failed endorsement must not be submitted")
+	}
+}
+
+func TestSessionCloseClosesConnection(t *testing.T) {
+	netDir, ep := startFake(t, &fakeGateway{}, nil)
+	s, err := ConnectConfig(testConfig(netDir, ep))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if st := s.conn.GetState().String(); st != "SHUTDOWN" {
+		t.Fatalf("connection state after Close = %s", st)
 	}
 }
