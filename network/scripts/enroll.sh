@@ -30,6 +30,8 @@ load_env_local
 SECRETS_DIR="$ORG_DIR/fabric-ca-secrets"
 SECRETS="$SECRETS_DIR/users.csv"
 ADMINS_DIR="$ORG_DIR/fabric-ca-admins"
+# fabric-ca-client may persist the enrollment URL (with credentials) in fabric-ca-client-config.yaml
+trap 'rm -f "$ADMINS_DIR"/*/fabric-ca-client-config.yaml' EXIT
 mkdir -p "$SECRETS_DIR" "$ADMINS_DIR"
 chmod 700 "$SECRETS_DIR" "$ADMINS_DIR"
 touch "$SECRETS"
@@ -85,6 +87,9 @@ enroll_user() {
   rm -f "$home/enroll-$user.log"
   # NodeOU classification (client/peer/admin/orderer OUs) comes from the org MSP
   cp "$ORG_DIR/peerOrganizations/$d/msp/config.yaml" "$msp/config.yaml"
+  # config.yaml's NodeOU entries point at cacerts/ca.<domain>-cert.pem; the CA client names its copy differently
+  mkdir -p "$msp/cacerts"
+  cp "$ORG_DIR/peerOrganizations/$d/msp/cacerts/ca.$d-cert.pem" "$msp/cacerts/ca.$d-cert.pem"
 }
 
 for o in "${ORGS[@]}"; do enroll_admin "$o"; done

@@ -56,18 +56,21 @@ cmd_smoke() {
 }
 
 cmd_down() {
-  check_docker
   local f
-  for f in "$NETWORK_DIR"/compose/compose-*.yaml; do
-    [ -e "$f" ] || continue
-    info "docker compose down: $(basename "$f")"
-    compose "$(basename "$f")" down -v --remove-orphans
-  done
-  # chaincode runtime leftovers (Phase 3): CCaaS container and peer-built dev images
-  docker rm -f procurechain-ccaas >/dev/null 2>&1 || true
-  docker images -q 'dev-peer*' | sort -u | xargs -r docker rmi -f >/dev/null 2>&1 || true
-  if docker network inspect pcbd >/dev/null 2>&1; then
-    docker network rm pcbd >/dev/null 2>&1 || warn "docker network pcbd still has attached containers; remove them and re-run down"
+  if (check_docker); then
+    for f in "$NETWORK_DIR"/compose/compose-*.yaml; do
+      [ -e "$f" ] || continue
+      info "docker compose down: $(basename "$f")"
+      compose "$(basename "$f")" down -v --remove-orphans
+    done
+    # chaincode runtime leftovers (Phase 3): CCaaS container and peer-built dev images
+    docker rm -f procurechain-ccaas >/dev/null 2>&1 || true
+    docker images -q 'dev-peer*' | sort -u | xargs -r docker rmi -f >/dev/null 2>&1 || true
+    if docker network inspect pcbd >/dev/null 2>&1; then
+      docker network rm pcbd >/dev/null 2>&1 || warn "docker network pcbd still has attached containers; remove them and re-run down"
+    fi
+  else
+    warn "Docker unreachable (see error above): containers, volumes and the pcbd network were NOT removed. Fix Docker access and re-run './network.sh down' to finish the cleanup."
   fi
   info "removing generated material"
   rm -rf "$ORG_DIR" "$ARTIFACTS_DIR" "$ENV_LOCAL"

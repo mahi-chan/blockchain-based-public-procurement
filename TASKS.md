@@ -32,6 +32,7 @@ Deliverable is the report (required) plus optional compilable chaincode. Nothing
 - You: fill name / student ID / teacher name, open the .docx in Word to confirm ≤15 pages, zip chaincode/, send email
 
 ## Open questions
+- Phase 10 doc fixes for docs/IMPLEMENTATION_PLAN.md (not edited by the network branch, out of scope): lines 136–137 (channel policies) — Fabric lets one identity satisfy one principal, so the plan's `AND(BPPA,CAG,ACC,OutOf(…incl. BPPA,CAG,ACC…))` forms are unsatisfiable. Implemented instead: Admins `AND(BPPA,CAG,ACC,OutOf(2,BCC,Civil,BankOracle,Finance,LGED))` and Endorsement/LifecycleEndorsement `AND(BPPA,CAG,ACC,OutOf(2,BCC,LGED))` (5 of 8 orgs; Civil is an observer, bb/finance have no peer). Phase 3 `deploy` must therefore collect approvals from BPPA, CAG, ACC, BCC and LGED, and endorse with all five. Lines 64, 366, 385: CA TLS is now ON, bootstrap credentials come from a generated config file (no `-b admin:adminpw`).
 - Implementation (see docs/IMPLEMENTATION_PLAN.md, Open questions): award endorsement policy (PE AND BPPA AND CAG vs exact OR), demo time scale (1 day = 5 s), Fabric version (3.1.1 assumed), Caliper vs Go load generator, commit per phase on impl/phase-N branches or not
 - Does the course expect a running demo (deployed Fabric test network)? The assignment brief lists code as optional, so none was built
 - Name, student ID, course code/title for cover and email subject

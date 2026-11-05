@@ -94,18 +94,33 @@ _osnFlags() {
     "--client-key $ORG_DIR/ordererOrganizations/$d/users/Admin@$d/tls/client.key"
 }
 
+# osnadmin exits 0 on HTTP errors and prints "Status: <code>" followed by the JSON body, so success is
+# decided from the status line, never from the exit code.
+# Return codes: 0 ok, 1 HTTP/semantic failure (body on stderr, do not retry), 2 transport failure (retry).
 osnList() {
-  local flags out
+  local flags out body
   flags=$(_osnFlags "${1:?usage: osnList <orderer-org>}")
   # shellcheck disable=SC2086 # flags are space-separated paths without spaces
-  out=$(osnadmin channel list --channelID "$CHANNEL" $flags 2>&1) || { echo "$out" >&2; return 1; }
-  # osnadmin may print a "Status: 200" line before the JSON body
-  printf '%s\n' "$out" | sed -n '/^{/,$p'
+  out=$(osnadmin channel list --channelID "$CHANNEL" $flags 2>&1) || { echo "$out" >&2; return 2; }
+  if ! printf '%s\n' "$out" | grep -q '^Status: 200'; then
+    echo "$out" >&2
+    return 1
+  fi
+  body=$(printf '%s\n' "$out" | sed -n '/^{/,$p')
+  printf '%s\n' "$body" | jq -e .consensusRelation >/dev/null 2>&1 || { echo "$out" >&2; return 1; }
+  printf '%s\n' "$body"
 }
 
+# 201 = joined, 405 = channel already exists on this orderer (both fine)
 osnJoin() {
-  local flags
+  local flags out
   flags=$(_osnFlags "${1:?usage: osnJoin <orderer-org>}")
   # shellcheck disable=SC2086
-  osnadmin channel join --channelID "$CHANNEL" --config-block "$ARTIFACTS_DIR/$CHANNEL.block" $flags
+  out=$(osnadmin channel join --channelID "$CHANNEL" --config-block "$ARTIFACTS_DIR/$CHANNEL.block" $flags 2>&1) ||
+    { echo "$out" >&2; return 2; }
+  if printf '%s\n' "$out" | grep -q '^Status: 201' || printf '%s\n' "$out" | grep -q '^Status: 405'; then
+    return 0
+  fi
+  echo "$out" >&2
+  return 1
 }

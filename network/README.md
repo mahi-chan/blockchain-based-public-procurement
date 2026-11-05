@@ -29,6 +29,21 @@ python3 tests/static_check.py   # offline checks (no Docker, no Fabric binaries 
   secrets in `fabric-ca-secrets/users.csv`) and `channel-artifacts/` are generated and gitignored.
   `env.local.example` is the committed template.
 
+## Fabric CA hardening
+
+`scripts/crypto.sh` writes a per-CA `fabric-ca-server-config.yaml` (mode 600, under `organizations/`, mounted read-only)
+holding the bootstrap admin from `.env.local`; no password appears in `command:`, `environment:` or argv. The
+bootstrap registrar may only register `client` identities with the `role`/`bidderId` attributes (no revoke, CRL,
+intermediate CA or affiliation management); default max enrollments is 1. The client URL travels in an environment
+variable and `fabric-ca-client-config.yaml` is deleted when `enroll.sh` exits.
+
+## Healthchecks
+
+Each check tries `wget --no-check-certificate https://127.0.0.1:<port>/healthz` (CA: `/cainfo`) and falls back to
+`nc -z`. After pulling the images, verify what each image offers:
+`docker run --rm --entrypoint sh hyperledger/fabric-peer:3.1.5 -c 'command -v wget nc'` (same for fabric-orderer,
+fabric-ca), and later `docker inspect --format '{{.State.Health.Status}}' peer0.bppa.pcbd.bd`.
+
 ## TLS
 
 TLS on every listener: orderers, peers, operations endpoints and the Fabric CA servers (their server certificate is

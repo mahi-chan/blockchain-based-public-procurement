@@ -10,7 +10,7 @@ check_fabric_bins peer osnadmin discover
 need_tools
 [ -s "$ARTIFACTS_DIR/$CHANNEL.block" ] || die "$ARTIFACTS_DIR/$CHANNEL.block missing. Run './network.sh up' first."
 
-retry() { # retry <attempts> <sleep-seconds> <cmd...>
+retry() { # retry <attempts> <sleep-seconds> <cmd...>  (any failure is retried: use for the peer CLI only)
   local n="$1" s="$2" i
   shift 2
   for ((i = 1; i <= n; i++)); do
@@ -20,24 +20,41 @@ retry() { # retry <attempts> <sleep-seconds> <cmd...>
   return 1
 }
 
+# osnJoin/osnList return 2 on transport errors (retry) and 1 on HTTP errors (fail now, body already printed)
 for k in "${ORDERER_ORGS[@]}"; do
-  if osnList "$k" >/dev/null 2>&1; then
-    info "orderer $k already on $CHANNEL"
-  else
-    info "osnadmin join: $(ordHost "$k")"
-    retry 5 2 osnJoin "$k" >/dev/null || die "osnadmin channel join failed for orderer $k (see: docker logs $(ordHost "$k"))"
-  fi
+  info "osnadmin join: $(ordHost "$k")"
+  joined=0
+  for attempt in 1 2 3 4 5 6 7 8; do
+    rc=0
+    osnJoin "$k" || rc=$?
+    [ "$rc" -eq 0 ] && { joined=1; break; }
+    [ "$rc" -eq 1 ] && die "osnadmin channel join rejected for orderer $k (see output above and: docker logs $(ordHost "$k"))"
+    sleep 2
+  done
+  [ "$joined" -eq 1 ] || die "orderer $k admin endpoint unreachable (docker logs $(ordHost "$k"))"
 done
 
 for k in "${ORDERER_ORGS[@]}"; do
-  rel=$(retry 15 2 osnList "$k" | jq -r .consensusRelation) || rel=""
+  rel=""
+  for attempt in $(seq 1 15); do
+    rc=0
+    body=$(osnList "$k") || rc=$?
+    [ "$rc" -eq 1 ] && die "osnadmin channel list failed for orderer $k (see output above)"
+    if [ "$rc" -eq 0 ]; then
+      rel=$(printf '%s\n' "$body" | jq -r .consensusRelation)
+      [ "$rel" = "consenter" ] && break
+    fi
+    sleep 2
+  done
   [ "$rel" = "consenter" ] || die "orderer $k is not a consenter on $CHANNEL (relation: '${rel:-unknown}')"
 done
-info "7/7 orderers are consenters"
+info "${#ORDERER_ORGS[@]}/${#ORDERER_ORGS[@]} orderers are consenters"
 
 for k in "${PEER_ORGS[@]}"; do
   setPeerEnv "$k"
-  if peer channel list 2>/dev/null | grep -qx "$CHANNEL"; then
+  # capture first: grep -q closing the pipe early would SIGPIPE `peer` and fail under pipefail
+  joined_list=$(peer channel list 2>/dev/null || true)
+  if printf '%s\n' "$joined_list" | grep -qx "$CHANNEL"; then
     info "peer $(peerHost "$k") already joined"
   else
     info "peer channel join: $(peerHost "$k")"
@@ -45,6 +62,7 @@ for k in "${PEER_ORGS[@]}"; do
       die "peer channel join failed for $k (see: docker logs $(peerHost "$k"))"
   fi
 done
+
 
 setPeerEnv bppa
 n=0

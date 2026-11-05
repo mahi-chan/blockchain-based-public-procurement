@@ -24,7 +24,12 @@ check_docker() {
     fi
     die "cannot reach the Docker daemon: $(printf '%s' "$err" | head -n1)"
   fi
-  docker compose version >/dev/null 2>&1 || die "the 'docker compose' plugin is missing. Install Docker Compose v2+."
+  local cv
+  cv=$(docker compose version --short 2>/dev/null) || die "the 'docker compose' plugin is missing. Install Docker Compose 2.17 or newer."
+  cv="${cv#v}"
+  # --wait-timeout needs Compose >= 2.17
+  [ "$(printf '%s\n2.17.0\n' "$cv" | sort -V | head -n1)" = "2.17.0" ] ||
+    die "Docker Compose $cv is too old; 2.17 or newer is required (up --wait-timeout)."
 }
 
 # first x.y.z found in the output of `<bin> version` or `<bin> --version`

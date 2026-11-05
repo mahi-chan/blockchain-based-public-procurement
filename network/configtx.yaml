@@ -287,17 +287,21 @@ Application: &ApplicationDefaults
     Writers:
       Type: ImplicitMeta
       Rule: "ANY Writers"
-    # Channel/app configuration changes: BPPA AND CAG AND ACC AND a majority (5) of all 8 organisations
+    # Report 5.4: "BPPA AND CAG AND ACC AND a majority of all organisations". A majority of 8 is 5. Fabric
+    # lets one signing identity satisfy only ONE principal of a policy, so the three mandatory orgs must not
+    # also sit in the OutOf pool: 3 mandatory + OutOf(2, the other 5 orgs) = 5 distinct orgs.
     Admins:
       Type: Signature
-      Rule: "AND('BPPAMSP.admin', 'CAGMSP.admin', 'ACCMSP.admin', OutOf(5, 'BPPAMSP.admin', 'BCCMSP.admin', 'CAGMSP.admin', 'ACCMSP.admin', 'CivilMSP.admin', 'BankOracleMSP.admin', 'FinanceMSP.admin', 'LGEDMSP.admin'))"
-    # Chaincode definitions: BPPA AND CAG AND ACC AND a majority (4) of the 6 organisations that run a peer
+      Rule: "AND('BPPAMSP.admin', 'CAGMSP.admin', 'ACCMSP.admin', OutOf(2, 'BCCMSP.admin', 'CivilMSP.admin', 'BankOracleMSP.admin', 'FinanceMSP.admin', 'LGEDMSP.admin'))"
+    # Chaincode definitions and default endorsement, same derivation over the orgs that can endorse: the
+    # civil-society peer is a read-only observer (report 5.1) and bb/finance run no peer, so the pool is
+    # BCC and LGED. 3 mandatory + OutOf(2, BCC, LGED) = 5 distinct orgs, a majority of 8 (needs BCC AND LGED).
     LifecycleEndorsement:
       Type: Signature
-      Rule: "AND('BPPAMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', OutOf(4, 'BPPAMSP.peer', 'BCCMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', 'CivilMSP.peer', 'LGEDMSP.peer'))"
+      Rule: "AND('BPPAMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', OutOf(2, 'BCCMSP.peer', 'LGEDMSP.peer'))"
     Endorsement:
       Type: Signature
-      Rule: "AND('BPPAMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', OutOf(4, 'BPPAMSP.peer', 'BCCMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', 'CivilMSP.peer', 'LGEDMSP.peer'))"
+      Rule: "AND('BPPAMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', OutOf(2, 'BCCMSP.peer', 'LGEDMSP.peer'))"
   Capabilities:
     <<: *ApplicationCapabilities
 
@@ -335,6 +339,7 @@ Orderer: &OrdererDefaults
     ViewChangeTimeout: 20s
     LeaderHeartbeatTimeout: 1m0s
     CollectTimeout: 1s
+    RequestBatchMaxBytes: 10485760
     IncomingMessageBufferSize: 200
     RequestPoolSize: 100000
     LeaderHeartbeatCount: 10

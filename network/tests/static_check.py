@@ -152,15 +152,37 @@ try:
     check("configtx: orderer Admins = OutOf(5, 7 orderer admins)",
           od["Policies"]["Admins"]["Rule"] == "OutOf(5, " + ", ".join(f"'{ORD_MSP[k]}.admin'" for k in ORD) + ")",
           od["Policies"]["Admins"]["Rule"])
-    allp = ", ".join(f"'{APP_MSP[k]}.admin'" for k in ORGS)
     app = prof["Application"]
-    check("configtx: application Admins policy",
-          app["Policies"]["Admins"]["Rule"] == f"AND('BPPAMSP.admin', 'CAGMSP.admin', 'ACCMSP.admin', OutOf(5, {allp}))",
+    adm_want = ("AND('BPPAMSP.admin', 'CAGMSP.admin', 'ACCMSP.admin', "
+                "OutOf(2, 'BCCMSP.admin', 'CivilMSP.admin', 'BankOracleMSP.admin', 'FinanceMSP.admin', 'LGEDMSP.admin'))")
+    check("configtx: application Admins policy (5 of 8 orgs)", app["Policies"]["Admins"]["Rule"] == adm_want,
           app["Policies"]["Admins"]["Rule"])
-    six = ", ".join(f"'{APP_MSP[k]}.peer'" for k in PEER_ORGS)
-    want = f"AND('BPPAMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', OutOf(4, {six}))"
+    end_want = "AND('BPPAMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', OutOf(2, 'BCCMSP.peer', 'LGEDMSP.peer'))"
     for p in ("LifecycleEndorsement", "Endorsement"):
-        check(f"configtx: application {p} policy", app["Policies"][p]["Rule"] == want, app["Policies"][p]["Rule"])
+        check(f"configtx: application {p} policy (5 of 8 orgs, observer excluded)",
+              app["Policies"][p]["Rule"] == end_want, app["Policies"][p]["Rule"])
+    check("configtx: observer Civil never in an endorsement policy",
+          "Civil" not in app["Policies"]["Endorsement"]["Rule"] + app["Policies"]["LifecycleEndorsement"]["Rule"])
+
+    # Fabric lets one signing identity satisfy only one principal: a principal listed outside an OutOf
+    # must not be repeated inside it, and the policy must be satisfiable by the distinct orgs available.
+    def principals(rule):
+        return re.findall(r"'([A-Za-z]+\.(?:peer|admin))'", rule)
+
+    def distinct_ok(rule, available):
+        m = re.fullmatch(r"AND\((.*), OutOf\((\d+), (.*)\)\)", rule)
+        if not m:
+            return False
+        mandatory, k, pool = principals(m.group(1)), int(m.group(2)), principals(m.group(3))
+        return (not set(mandatory) & set(pool)) and len(set(pool)) >= k and len(set(mandatory)) == len(mandatory) \
+            and len(set(mandatory)) + k <= available
+
+    for name, rule, avail in [("Admins", app["Policies"]["Admins"]["Rule"], 8),
+                              ("Endorsement", app["Policies"]["Endorsement"]["Rule"], 6),
+                              ("LifecycleEndorsement", app["Policies"]["LifecycleEndorsement"]["Rule"], 6)]:
+        check(f"configtx: {name} mandatory principals not repeated in OutOf pool, satisfiable by distinct orgs",
+              distinct_ok(rule, avail), rule)
+    check("configtx: SmartBFT RequestBatchMaxBytes", od["SmartBFT"].get("RequestBatchMaxBytes") == 10485760)
     check("configtx: capabilities (channel V3_0 for BFT)", "V3_0" in prof["Capabilities"])
     check("configtx: channel Readers/Writers ImplicitMeta ANY",
           all(prof["Policies"][p]["Type"] == "ImplicitMeta" and prof["Policies"][p]["Rule"].startswith("ANY")
@@ -235,8 +257,6 @@ if os.path.exists(ca):
         check(f"compose-ca: {k} port {CA_PORT[k]} + TLS on",
               f"127.0.0.1:{CA_PORT[k]}:7054" in sv["ports"]
               and str(sv["environment"].get("FABRIC_CA_SERVER_TLS_ENABLED")).lower() == "true")
-        check(f"compose-ca: {k} admin password from env",
-              f"CA_ADMIN_PASS_{k.upper()}" in yaml.dump(sv["environment"]) + str(sv.get("command", "")))
 
 # ---- network.sh entry point ------------------------------------------------
 nsh = os.path.join(NET, "network.sh")
@@ -250,6 +270,33 @@ if os.path.exists(nsh):
     check("network.sh smoke is a Phase 3 stub (exit != 0)", r.returncode != 0 and "not implemented yet (Phase 3)" in r.stdout + r.stderr)
     r = run(["bash", nsh, "bogus"])
     check("network.sh unknown subcommand prints usage, exit 1", r.returncode == 1 and "usage" in (r.stdout + r.stderr).lower())
+
+
+# ---- review fixes ------------------------------------------------------------
+envsh = open(os.path.join(NET, "env.sh")).read()
+check("osnList requires Status: 200 and jq -e consensusRelation", "Status: 200" in envsh and "jq -e .consensusRelation" in envsh)
+check("osnJoin accepts only 201 (or 405 already exists)", "Status: 201" in envsh and "Status: 405" in envsh)
+chsh = open(os.path.join(NET, "scripts", "channel.sh")).read()
+check("channel.sh: peer channel list captured before grep (no SIGPIPE)", not re.search(r"peer channel list[^\n|]*\|(?!\|)", chsh))
+ensh = open(os.path.join(NET, "scripts", "enroll.sh")).read()
+check("enroll.sh copies CA cert into user MSP cacerts", "cacerts/ca.$d-cert.pem" in ensh)
+check("enroll.sh removes fabric-ca-client-config.yaml", "fabric-ca-client-config.yaml" in ensh)
+nsh_txt = open(os.path.join(NET, "network.sh")).read()
+check("down continues without Docker daemon", "docker unreachable" in nsh_txt.lower())
+check("network.sh checks compose >= 2.17", "2.17" in open(os.path.join(NET, "scripts", "lib.sh")).read())
+cat = os.path.join(NET, "compose", "compose-ca.yaml")
+if os.path.exists(cat):
+    ctxt = open(cat).read()
+    check("compose-ca: no bootstrap password in command/environment", "CA_ADMIN_PASS" not in ctxt and "-b " not in ctxt)
+    check("compose-ca: server config mounted read-only", "fabric-ca-server-config.yaml:ro" in ctxt)
+crs = open(os.path.join(NET, "scripts", "crypto.sh")).read()
+check("crypto.sh generates restricted per-CA server config",
+      "hf.Registrar.Roles: client" in crs and "hf.IntermediateCA: false" in crs and "hf.GenCRL: false" in crs
+      and "role,bidderId" in crs)
+check("gitignore covers generated CA configs (under organizations/)", "network/organizations/" in gi)
+if os.path.exists(net):
+    nm = yaml.safe_load(open(net))["services"]
+    check("compose-net: orderer mem_limit 512m", all(v["mem_limit"] == "512m" for n, v in nm.items() if n.startswith("orderer.")))
 
 print(f"\n{passed} passed, {len(failures)} failed")
 sys.exit(1 if failures else 0)

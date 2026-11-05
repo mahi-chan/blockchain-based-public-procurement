@@ -19,9 +19,10 @@ x-ca: &ca
   logging: *logging
   networks:
     - pcbd
-  command: sh -c 'fabric-ca-server start -b "$$CA_ADMIN_USER:$$CA_ADMIN_PASS"'
+  # bootstrap admin and registrar limits come from the mounted fabric-ca-server-config.yaml (no password here)
+  command: fabric-ca-server start
   healthcheck:
-    test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:7054/cainfo || exit 1"]
+    test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1:7054/cainfo 2>/dev/null || nc -z 127.0.0.1 7054 || exit 1"]
     interval: 15s
     timeout: 5s
     retries: 6
@@ -40,8 +41,6 @@ services:
       FABRIC_CA_SERVER_TLS_ENABLED: "true"
       FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
       FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
-      CA_ADMIN_USER: ${CA_ADMIN_USER:?run ./network.sh up (generates .env.local)}
-      CA_ADMIN_PASS: ${CA_ADMIN_PASS_BPPA:?run ./network.sh up (generates .env.local)}
     ports:
       - "127.0.0.1:7054:7054"
     volumes:
@@ -49,6 +48,7 @@ services:
       - ../organizations/peerOrganizations/bppa.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
       - ../organizations/peerOrganizations/bppa.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
       - ../organizations/peerOrganizations/bppa.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/bppa.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
       - ca.bppa.pcbd.bd:/var/hyperledger/fabric-ca-server
 
   ca.bcc.pcbd.bd:
@@ -63,8 +63,6 @@ services:
       FABRIC_CA_SERVER_TLS_ENABLED: "true"
       FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
       FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
-      CA_ADMIN_USER: ${CA_ADMIN_USER:?run ./network.sh up (generates .env.local)}
-      CA_ADMIN_PASS: ${CA_ADMIN_PASS_BCC:?run ./network.sh up (generates .env.local)}
     ports:
       - "127.0.0.1:8054:7054"
     volumes:
@@ -72,6 +70,7 @@ services:
       - ../organizations/peerOrganizations/bcc.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
       - ../organizations/peerOrganizations/bcc.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
       - ../organizations/peerOrganizations/bcc.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/bcc.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
       - ca.bcc.pcbd.bd:/var/hyperledger/fabric-ca-server
 
   ca.cag.pcbd.bd:
@@ -86,8 +85,6 @@ services:
       FABRIC_CA_SERVER_TLS_ENABLED: "true"
       FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
       FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
-      CA_ADMIN_USER: ${CA_ADMIN_USER:?run ./network.sh up (generates .env.local)}
-      CA_ADMIN_PASS: ${CA_ADMIN_PASS_CAG:?run ./network.sh up (generates .env.local)}
     ports:
       - "127.0.0.1:9054:7054"
     volumes:
@@ -95,6 +92,7 @@ services:
       - ../organizations/peerOrganizations/cag.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
       - ../organizations/peerOrganizations/cag.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
       - ../organizations/peerOrganizations/cag.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/cag.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
       - ca.cag.pcbd.bd:/var/hyperledger/fabric-ca-server
 
   ca.acc.pcbd.bd:
@@ -109,8 +107,6 @@ services:
       FABRIC_CA_SERVER_TLS_ENABLED: "true"
       FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
       FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
-      CA_ADMIN_USER: ${CA_ADMIN_USER:?run ./network.sh up (generates .env.local)}
-      CA_ADMIN_PASS: ${CA_ADMIN_PASS_ACC:?run ./network.sh up (generates .env.local)}
     ports:
       - "127.0.0.1:10054:7054"
     volumes:
@@ -118,6 +114,7 @@ services:
       - ../organizations/peerOrganizations/acc.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
       - ../organizations/peerOrganizations/acc.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
       - ../organizations/peerOrganizations/acc.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/acc.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
       - ca.acc.pcbd.bd:/var/hyperledger/fabric-ca-server
 
   ca.civil.pcbd.bd:
@@ -132,8 +129,6 @@ services:
       FABRIC_CA_SERVER_TLS_ENABLED: "true"
       FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
       FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
-      CA_ADMIN_USER: ${CA_ADMIN_USER:?run ./network.sh up (generates .env.local)}
-      CA_ADMIN_PASS: ${CA_ADMIN_PASS_CIVIL:?run ./network.sh up (generates .env.local)}
     ports:
       - "127.0.0.1:11054:7054"
     volumes:
@@ -141,6 +136,7 @@ services:
       - ../organizations/peerOrganizations/civil.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
       - ../organizations/peerOrganizations/civil.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
       - ../organizations/peerOrganizations/civil.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/civil.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
       - ca.civil.pcbd.bd:/var/hyperledger/fabric-ca-server
 
   ca.bb.pcbd.bd:
@@ -155,8 +151,6 @@ services:
       FABRIC_CA_SERVER_TLS_ENABLED: "true"
       FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
       FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
-      CA_ADMIN_USER: ${CA_ADMIN_USER:?run ./network.sh up (generates .env.local)}
-      CA_ADMIN_PASS: ${CA_ADMIN_PASS_BB:?run ./network.sh up (generates .env.local)}
     ports:
       - "127.0.0.1:12054:7054"
     volumes:
@@ -164,6 +158,7 @@ services:
       - ../organizations/peerOrganizations/bb.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
       - ../organizations/peerOrganizations/bb.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
       - ../organizations/peerOrganizations/bb.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/bb.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
       - ca.bb.pcbd.bd:/var/hyperledger/fabric-ca-server
 
   ca.finance.pcbd.bd:
@@ -178,8 +173,6 @@ services:
       FABRIC_CA_SERVER_TLS_ENABLED: "true"
       FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
       FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
-      CA_ADMIN_USER: ${CA_ADMIN_USER:?run ./network.sh up (generates .env.local)}
-      CA_ADMIN_PASS: ${CA_ADMIN_PASS_FINANCE:?run ./network.sh up (generates .env.local)}
     ports:
       - "127.0.0.1:13054:7054"
     volumes:
@@ -187,6 +180,7 @@ services:
       - ../organizations/peerOrganizations/finance.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
       - ../organizations/peerOrganizations/finance.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
       - ../organizations/peerOrganizations/finance.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/finance.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
       - ca.finance.pcbd.bd:/var/hyperledger/fabric-ca-server
 
   ca.lged.pcbd.bd:
@@ -201,8 +195,6 @@ services:
       FABRIC_CA_SERVER_TLS_ENABLED: "true"
       FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
       FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
-      CA_ADMIN_USER: ${CA_ADMIN_USER:?run ./network.sh up (generates .env.local)}
-      CA_ADMIN_PASS: ${CA_ADMIN_PASS_LGED:?run ./network.sh up (generates .env.local)}
     ports:
       - "127.0.0.1:14054:7054"
     volumes:
@@ -210,6 +202,7 @@ services:
       - ../organizations/peerOrganizations/lged.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
       - ../organizations/peerOrganizations/lged.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
       - ../organizations/peerOrganizations/lged.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/lged.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
       - ca.lged.pcbd.bd:/var/hyperledger/fabric-ca-server
 
 networks:
