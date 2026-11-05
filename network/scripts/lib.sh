@@ -88,10 +88,10 @@ ensure_env_local() {
 
 load_env_local() {
   [ -f "$ENV_LOCAL" ] || die "$ENV_LOCAL missing. Run './network.sh up' first."
-  set -a
+  # plain shell variables, deliberately NOT exported: child processes (docker, fabric binaries) must not
+  # inherit every CA password
   # shellcheck disable=SC1090
   . "$ENV_LOCAL"
-  set +a
 }
 
 # compose <file-name-in-compose/> <docker compose args...>

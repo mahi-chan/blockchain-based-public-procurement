@@ -70,7 +70,10 @@ cmd_down() {
       docker network rm pcbd >/dev/null 2>&1 || warn "docker network pcbd still has attached containers; remove them and re-run down"
     fi
   else
-    warn "Docker unreachable (see error above): containers, volumes and the pcbd network were NOT removed. Fix Docker access and re-run './network.sh down' to finish the cleanup."
+    # keep organizations/ and .env.local: existing volumes (CA databases, ledgers, CouchDB credentials) only
+    # match that material, so deleting it now would leave an unusable half-cleaned network
+    warn "Docker unreachable (see error above): containers and volumes NOT removed, generated material and secrets KEPT. Fix Docker access and re-run './network.sh down'."
+    return 0
   fi
   info "removing generated material"
   rm -rf "$ORG_DIR" "$ARTIFACTS_DIR" "$ENV_LOCAL"

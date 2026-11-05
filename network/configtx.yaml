@@ -296,6 +296,10 @@ Application: &ApplicationDefaults
     # Chaincode definitions and default endorsement, same derivation over the orgs that can endorse: the
     # civil-society peer is a read-only observer (report 5.1) and bb/finance run no peer, so the pool is
     # BCC and LGED. 3 mandatory + OutOf(2, BCC, LGED) = 5 distinct orgs, a majority of 8 (needs BCC AND LGED).
+    # Availability trade-off (accepted): lifecycle changes need all five non-observer peer orgs online. Normal
+    # transactions are governed by the chaincode definition's own --signature-policy (BPPA AND BCC), which Phase 3
+    # deploy must pass explicitly; this channel default only applies to chaincodes deployed without one. The
+    # report's production design runs 2 peers per org, so one peer down does not block an org.
     LifecycleEndorsement:
       Type: Signature
       Rule: "AND('BPPAMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', OutOf(2, 'BCCMSP.peer', 'LGEDMSP.peer'))"

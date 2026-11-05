@@ -31,7 +31,7 @@ SECRETS_DIR="$ORG_DIR/fabric-ca-secrets"
 SECRETS="$SECRETS_DIR/users.csv"
 ADMINS_DIR="$ORG_DIR/fabric-ca-admins"
 # fabric-ca-client may persist the enrollment URL (with credentials) in fabric-ca-client-config.yaml
-trap 'rm -f "$ADMINS_DIR"/*/fabric-ca-client-config.yaml' EXIT
+trap 'rm -f "$ADMINS_DIR"/*/fabric-ca-client-config.yaml; rm -rf "$ORG_DIR"/.enroll-*' EXIT
 mkdir -p "$SECRETS_DIR" "$ADMINS_DIR"
 chmod 700 "$SECRETS_DIR" "$ADMINS_DIR"
 touch "$SECRETS"
@@ -63,9 +63,10 @@ enroll_user() {
   [ -f "$msp/signcerts/cert.pem" ] && return 0
   home="$ADMINS_DIR/$org"
 
-  attrs=""
-  [ -n "$role" ] && attrs="role=$role:ecert"
-  [ -n "$bid" ] && attrs="$attrs,bidderId=$bid:ecert"
+  local -a al=()
+  [ -n "$role" ] && al+=("role=$role:ecert")
+  [ -n "$bid" ] && al+=("bidderId=$bid:ecert")
+  attrs=$(IFS=,; echo "${al[*]:-}")
 
   secret=$(stored_secret "$org" "$user")
   if [ -z "$secret" ]; then
@@ -81,15 +82,26 @@ enroll_user() {
   fi
 
   info "enrolling $org/$user${role:+ (role=$role${bid:+, bidderId=$bid})}"
+  # Users have maxenrollments 1, so a crash after the CA enrolled but before the MSP is complete would burn the
+  # secret. Build the whole MSP in a temp dir and move it into place only when it is finished.
+  local tmp
+  tmp=$(mktemp -d "$ORG_DIR/.enroll-$user.XXXXXX")
   FABRIC_CA_CLIENT_HOME="$home" FABRIC_CA_CLIENT_URL="https://$user:$secret@$(ca_url_host "$org")" \
-    fabric-ca-client enroll --caname "ca.$d" --tls.certfiles "$(orgTlsCaFile "$org")" -M "$msp" >/dev/null 2>"$home/enroll-$user.log" ||
-    die "enroll $org/$user failed: $(tail -n 3 "$home/enroll-$user.log")"
-  rm -f "$home/enroll-$user.log"
+    fabric-ca-client enroll --caname "ca.$d" --tls.certfiles "$(orgTlsCaFile "$org")" -M "$tmp/msp" >/dev/null 2>"$tmp/enroll.log" ||
+    die "enroll $org/$user failed: $(tail -n 3 "$tmp/enroll.log")
+If the CA reports the enrollment limit was reached, a previous run was interrupted after the CA issued the certificate.
+Reset only this identity (the bootstrap registrar may modify client identities), then re-run enroll:
+  FABRIC_CA_CLIENT_HOME=$home fabric-ca-client identity modify $user --maxenrollments 2 -u https://$(ca_url_host "$org") --caname ca.$d --tls.certfiles $(orgTlsCaFile "$org")
+If the CA refuses that, run './network.sh down' and './network.sh up' to start clean."
   # NodeOU classification (client/peer/admin/orderer OUs) comes from the org MSP
-  cp "$ORG_DIR/peerOrganizations/$d/msp/config.yaml" "$msp/config.yaml"
+  cp "$ORG_DIR/peerOrganizations/$d/msp/config.yaml" "$tmp/msp/config.yaml"
   # config.yaml's NodeOU entries point at cacerts/ca.<domain>-cert.pem; the CA client names its copy differently
-  mkdir -p "$msp/cacerts"
-  cp "$ORG_DIR/peerOrganizations/$d/msp/cacerts/ca.$d-cert.pem" "$msp/cacerts/ca.$d-cert.pem"
+  mkdir -p "$tmp/msp/cacerts"
+  cp "$ORG_DIR/peerOrganizations/$d/msp/cacerts/ca.$d-cert.pem" "$tmp/msp/cacerts/ca.$d-cert.pem"
+  mkdir -p "$(dirname "$msp")"
+  rm -rf "$msp"
+  mv "$tmp/msp" "$msp"
+  rm -rf "$tmp"
 }
 
 for o in "${ORGS[@]}"; do enroll_admin "$o"; done

@@ -104,6 +104,8 @@ osnList() {
   out=$(osnadmin channel list --channelID "$CHANNEL" $flags 2>&1) || { echo "$out" >&2; return 2; }
   if ! printf '%s\n' "$out" | grep -q '^Status: 200'; then
     echo "$out" >&2
+    # Status: 5xx (orderer still starting) and Status: 404 (channel not visible yet right after a join) are retryable
+    printf '%s\n' "$out" | grep -qE '^Status: (5[0-9][0-9]|404)' && return 2
     return 1
   fi
   body=$(printf '%s\n' "$out" | sed -n '/^{/,$p')
@@ -122,5 +124,6 @@ osnJoin() {
     return 0
   fi
   echo "$out" >&2
+  printf '%s\n' "$out" | grep -qE '^Status: 5[0-9][0-9]' && return 2
   return 1
 }

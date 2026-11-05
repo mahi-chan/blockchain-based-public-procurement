@@ -298,5 +298,55 @@ if os.path.exists(net):
     nm = yaml.safe_load(open(net))["services"]
     check("compose-net: orderer mem_limit 512m", all(v["mem_limit"] == "512m" for n, v in nm.items() if n.startswith("orderer.")))
 
+
+# ---- round 3 -------------------------------------------------------------------
+import tempfile
+
+for f in ["compose-net.yaml", "compose-ca.yaml"]:
+    for name, sv in yaml.safe_load(open(os.path.join(NET, "compose", f)))["services"].items():
+        if name.startswith("couchdb"):
+            continue
+        t = sv["healthcheck"]["test"][-1]
+        check(f"healthcheck {name}: if wget/else nc form, no '|| nc' fallback",
+              t.startswith("if command -v wget >/dev/null 2>&1; then wget ") and "; else nc -z 127.0.0.1 " in t
+              and t.endswith("; fi") and "|| nc" not in t, t)
+
+# render the real crypto.sh CA-config heredoc and compare with the compose mount targets
+with tempfile.TemporaryDirectory() as td:
+    fn = re.search(r"^gen_ca_config\(\) \{.*?^\}", open(os.path.join(NET, "scripts", "crypto.sh")).read(), re.S | re.M).group(0)
+    script = (f'set -euo pipefail\nORG_DIR={td}\nENV_LOCAL=/nonexistent\nCA_ADMIN_USER=testadmin\nCA_ADMIN_PASS_BPPA=testpass\n'
+              'orgDomain() { echo "$1.pcbd.bd"; }\n' + fn + '\ngen_ca_config bppa\n')
+    r = run(["bash", "-c", script])
+    cfgp = os.path.join(td, "peerOrganizations", "bppa.pcbd.bd", "ca-server", "fabric-ca-server-config.yaml")
+    check("CA config heredoc renders", r.returncode == 0 and os.path.exists(cfgp), r.stderr)
+    if os.path.exists(cfgp):
+        cfg = yaml.safe_load(open(cfgp))
+        ident = cfg["registry"]["identities"][0]
+        check("CA config: bootstrap identity from env values, type client",
+              ident["name"] == "testadmin" and ident["pass"] == "testpass" and ident["type"] == "client")
+        check("CA config: registrar attrs restricted",
+              ident["attrs"] == {"hf.Registrar.Roles": "client", "hf.Registrar.Attributes": "role,bidderId",
+                                 "hf.Revoker": False, "hf.IntermediateCA": False, "hf.GenCRL": False,
+                                 "hf.AffiliationMgr": False}, str(ident["attrs"]))
+        check("CA config: TLS enabled, default maxenrollments 1", cfg["tls"]["enabled"] is True and cfg["registry"]["maxenrollments"] == 1)
+        check("CA config: file mode 600", oct(os.stat(cfgp).st_mode & 0o777) == "0o600")
+        mounts = [m.split(":")[1] for m in yaml.safe_load(open(ca))["services"]["ca.bppa.pcbd.bd"]["volumes"] if ":" in m]
+        check("CA config: cert/key paths are compose mount targets",
+              all(x in mounts for x in (cfg["tls"]["certfile"], cfg["tls"]["keyfile"], cfg["ca"]["certfile"], cfg["ca"]["keyfile"])),
+              str(mounts))
+        check("CA config: mounted at the server's default config path",
+              "/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml" in mounts)
+
+check("osnadmin 5xx and 404 are retryable (rc 2)", "Status: 5" in envsh and "Status: 404" in envsh)
+check("enroll.sh builds attrs from an array", "al+=(" in ensh and 'IFS=,' in ensh)
+check("enroll.sh enrolls into a temp dir then mv", "mktemp -d" in ensh and 'mv "$tmp/msp" "$msp"' in ensh)
+check("enroll.sh hints identity modify for half-enrolled users", "identity modify" in ensh)
+check("load_env_local does not export secrets", "set -a" not in re.search(r"load_env_local\(\) \{.*?^\}", open(os.path.join(NET, "scripts", "lib.sh")).read(), re.S | re.M).group(0))
+check("down keeps organizations/ and .env.local when Docker unreachable",
+      re.search(r"NOT removed.*?return 0", nsh_txt, re.S) is not None)
+check("configtx documents the availability trade-off", "--signature-policy" in open(os.path.join(NET, "configtx.yaml")).read())
+check("README documents trade-off and CA password rotation",
+      "--signature-policy" in open(os.path.join(NET, "README.md")).read() and "rotat" in open(os.path.join(NET, "README.md")).read().lower())
+
 print(f"\n{passed} passed, {len(failures)} failed")
 sys.exit(1 if failures else 0)

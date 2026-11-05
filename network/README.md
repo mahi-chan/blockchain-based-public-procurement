@@ -37,10 +37,22 @@ bootstrap registrar may only register `client` identities with the `role`/`bidde
 intermediate CA or affiliation management); default max enrollments is 1. The client URL travels in an environment
 variable and `fabric-ca-client-config.yaml` is deleted when `enroll.sh` exits.
 
+Rotating a CA bootstrap password (or any `.env.local` secret) needs `./network.sh down` and `up`: the CA keeps its
+database in a volume and the credentials are baked into the generated CA config.
+
+## Endorsement policy trade-off
+
+The channel `Endorsement`/`LifecycleEndorsement` policy is `AND(BPPA, CAG, ACC, OutOf(2, BCC, LGED))`, five of the
+eight organisations as in report 5.4 (the Civil observer and the peerless bb/finance cannot endorse). With one peer
+per org on the laptop, chaincode lifecycle changes need all five non-observer peer orgs online. Normal transactions
+follow the chaincode definition's own `--signature-policy` (BPPA AND BCC), so the channel default only applies to
+chaincodes deployed without one; Phase 3 `deploy` passes it explicitly. The report's production design runs 2
+peers per org.
+
 ## Healthchecks
 
-Each check tries `wget --no-check-certificate https://127.0.0.1:<port>/healthz` (CA: `/cainfo`) and falls back to
-`nc -z`. After pulling the images, verify what each image offers:
+Each check runs `wget --no-check-certificate https://127.0.0.1:<port>/healthz` (CA: `/cainfo`) if `wget` exists in the
+image, else `nc -z` on the port (a plain port check, so weaker). After pulling the images, verify what each image offers:
 `docker run --rm --entrypoint sh hyperledger/fabric-peer:3.1.5 -c 'command -v wget nc'` (same for fabric-orderer,
 fabric-ca), and later `docker inspect --format '{{.State.Health.Status}}' peer0.bppa.pcbd.bd`.
 
