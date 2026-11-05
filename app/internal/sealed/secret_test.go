@@ -74,7 +74,7 @@ func TestSaveSecretRejectsPathTraversal(t *testing.T) {
 }
 
 func TestLoadMissingSecret(t *testing.T) {
-	_, err := LoadSecret(t.TempDir(), "T1", "B001")
+	_, err := LoadSecret(filepath.Join(t.TempDir(), "none"), "T1", "B001")
 	if err == nil || !strings.Contains(err.Error(), "no secret") {
 		t.Fatalf("err = %v", err)
 	}
@@ -125,5 +125,19 @@ func TestLooseSecretDirRefused(t *testing.T) {
 	}
 	if err := SaveSecret(dir, sample(), false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLoadRefusesLooseSecretDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "s")
+	if err := SaveSecret(dir, sample(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadSecret(dir, "T1", "B001")
+	if err == nil || !strings.Contains(err.Error(), "permissions") {
+		t.Fatalf("err = %v", err)
 	}
 }

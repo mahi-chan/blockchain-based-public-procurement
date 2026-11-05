@@ -24,6 +24,9 @@ NET="$ROOT/network"
 PCBD="$ROOT/app/bin/pcbd"
 D=5 # seconds per demo day, fixed by the demotime chaincode build
 SLACK=${DEMO_SLACK:-45}
+case "$SLACK" in
+  '' | *[!0-9]*) echo "ERROR: DEMO_SLACK must be a non-negative integer (seconds), got '$SLACK'" >&2; exit 1 ;;
+esac
 export PCBD_NETWORK="$NET"
 export PCBD_SECRETS="$ROOT/.pcbd"
 
@@ -164,6 +167,12 @@ dummy_salt=$(printf 'ab%.0s' $(seq 1 32))
 r=$(inv bppa/bidder4 RevealBid DEMO-A B004 900001 "$dummy_salt")
 expect "$r" "INVALID" "B004 reveal with wrong price"
 
+# Award-stage transactions (FinalizeEvaluation, ApproveAward, FinalizeAward,
+# RecordPerformanceSecurity) write the award key-level policy. The gateway should
+# discover the endorsers; if a run fails with ENDORSEMENT_POLICY_FAILURE, add the
+# fallback "--endorsers lged,bppa,cag" (finalize-evaluation, invoke) to these four calls.
+# Identities used here fit the role rules: TOC members lged/toc1, lged/toc2 (the
+# tender's PE org) and cag/toc-cag; bidders bppa/bidderN (BPPAMSP).
 say "TEC chair opens the estimate commitment (read from the local secret store) and finalises the evaluation"
 pc lged/tec1 finalize-evaluation --tender DEMO-A >/dev/null
 tender_a=$(pc civil/public query GetTender DEMO-A)

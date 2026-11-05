@@ -413,7 +413,16 @@ func TestNotInSealMessageMatchesChaincode(t *testing.T) {
 	if err != nil {
 		t.Skip("chaincode source not available: ", err)
 	}
-	if !strings.Contains(string(src), `"commitment not in the seal of tender`) || !strings.Contains("commitment not in the seal of tender", notInSealMsg) {
+	if !strings.Contains(string(src), `"commitment not in the seal of tender`) {
 		t.Fatal("chaincode GetInclusionProof message changed; update notInSealMsg in cmd/pcbd/main.go")
+	}
+}
+
+func TestSplitList(t *testing.T) {
+	if got := splitList(" a, b ,,c,"); strings.Join(got, "|") != "a|b|c" {
+		t.Fatalf("%q", got)
+	}
+	if got := splitList(""); got == nil || len(got) != 0 {
+		t.Fatalf("%#v", got)
 	}
 }

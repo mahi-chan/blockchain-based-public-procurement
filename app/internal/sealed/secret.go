@@ -38,6 +38,18 @@ func secretPath(dir, tenderID, bidderID string) (string, error) {
 	return filepath.Join(dir, hex.EncodeToString([]byte(tenderID))+"-"+hex.EncodeToString([]byte(bidderID))+".json"), nil
 }
 
+// checkDirMode refuses a secret directory that is accessible to group or others.
+func checkDirMode(dir string) error {
+	st, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("secret directory %s has group/world permissions %v; run chmod 700 on it or choose another --secrets directory", dir, st.Mode().Perm())
+	}
+	return nil
+}
+
 // SaveSecret writes <dir>/<tender>-<bidder>.json with mode 0600 (dir 0700).
 // Unless force is set it refuses, atomically, to replace an existing secret:
 // losing the salt of a bid that is already on chain makes the bid unrevealable.
@@ -49,10 +61,8 @@ func SaveSecret(dir string, s Secret, force bool) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if st, err := os.Stat(dir); err != nil {
+	if err := checkDirMode(dir); err != nil {
 		return err
-	} else if st.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("secret directory %s has group/world permissions %v; run chmod 700 on it or choose another --secrets directory", dir, st.Mode().Perm())
 	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
@@ -100,6 +110,9 @@ func LoadSecret(dir, tenderID, bidderID string) (Secret, error) {
 	var s Secret
 	path, err := secretPath(dir, tenderID, bidderID)
 	if err != nil {
+		return s, err
+	}
+	if err := checkDirMode(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return s, err
 	}
 	data, err := os.ReadFile(path)

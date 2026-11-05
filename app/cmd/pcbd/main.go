@@ -241,11 +241,7 @@ func parseEndorsers(args []string) (list, rest []string, err error) {
 	default:
 		return nil, nil, usageError("--endorsers needs a comma separated list of orgs, e.g. --endorsers lged,bppa,bcc")
 	}
-	for _, o := range strings.Split(val, ",") {
-		if o = strings.TrimSpace(o); o != "" {
-			list = append(list, o)
-		}
-	}
+	list = splitList(val)
 	if len(list) == 0 {
 		return nil, nil, usageError("--endorsers list is empty")
 	}
@@ -449,22 +445,11 @@ func (c *cli) finalizeEvaluation(args []string) error {
 	if sealed.EstimateCommitment(sec.TenderID, sec.Price, sec.Salt) != sec.Commitment {
 		return fmt.Errorf("the saved estimate secret for %s is inconsistent with its commitment; refusing to submit", tender)
 	}
-	list := []string{}
-	for _, b := range strings.Split(nonResp, ",") {
-		if b = strings.TrimSpace(b); b != "" {
-			list = append(list, b)
-		}
-	}
-	listJSON, err := json.Marshal(list)
+	listJSON, err := json.Marshal(splitList(nonResp))
 	if err != nil {
 		return err
 	}
-	var orgs []string
-	for _, o := range strings.Split(endorsers, ",") {
-		if o = strings.TrimSpace(o); o != "" {
-			orgs = append(orgs, o)
-		}
-	}
+	orgs := splitList(endorsers)
 	l, err := c.d.connect(c.network, c.as)
 	if err != nil {
 		return err
@@ -482,4 +467,16 @@ func (c *cli) finalizeEvaluation(args []string) error {
 	}
 	c.printResult(res)
 	return nil
+}
+
+// splitList splits a comma separated list, trimming blanks and dropping empty
+// items. It never returns nil, so it marshals to [] in JSON.
+func splitList(v string) []string {
+	out := []string{}
+	for _, item := range strings.Split(v, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
