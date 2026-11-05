@@ -13,6 +13,9 @@ import (
 	"github.com/hyperledger/fabric-chaincode-go/v2/pkg/statebased"
 	"github.com/hyperledger/fabric-chaincode-go/v2/shim"
 	"github.com/hyperledger/fabric-contract-api-go/v2/contractapi"
+	"github.com/hyperledger/fabric-protos-go-apiv2/common"
+	"github.com/hyperledger/fabric-protos-go-apiv2/msp"
+	"google.golang.org/protobuf/proto"
 )
 
 // ProcureContract implements the ProcureChain-BD smart contract. See model.go for the
@@ -224,6 +227,60 @@ func loadTender(stub shim.ChaincodeStubInterface, id string) (*Tender, error) {
 		return nil, fmt.Errorf("tender %s not found", id)
 	}
 	return &t, nil
+}
+
+// setKeyPolicy sets a serialized key-level endorsement policy on a composite key.
+func setKeyPolicy(stub shim.ChaincodeStubInterface, pol []byte, objType string, keyParts ...string) error {
+	k, err := ckey(stub, objType, keyParts...)
+	if err != nil {
+		return err
+	}
+	return stub.SetStateValidationParameter(k, pol)
+}
+
+// setOrgsPolicy sets a key-level policy requiring a peer of every listed org to endorse.
+func setOrgsPolicy(stub shim.ChaincodeStubInterface, objType string, keyParts []string, mspIDs ...string) error {
+	ep, err := statebased.NewStateEP(nil)
+	if err != nil {
+		return err
+	}
+	if err := ep.AddOrgs(statebased.RoleTypePeer, mspIDs...); err != nil {
+		return err
+	}
+	pol, err := ep.Policy()
+	if err != nil {
+		return err
+	}
+	return setKeyPolicy(stub, pol, objType, keyParts...)
+}
+
+func signedBy(i int32) *common.SignaturePolicy {
+	return &common.SignaturePolicy{Type: &common.SignaturePolicy_SignedBy{SignedBy: i}}
+}
+
+func nOutOf(n int32, rules ...*common.SignaturePolicy) *common.SignaturePolicy {
+	return &common.SignaturePolicy{Type: &common.SignaturePolicy_NOutOf_{NOutOf: &common.SignaturePolicy_NOutOf{N: n, Rules: rules}}}
+}
+
+// setAwardPolicy replaces the TENDER key-level policy with PE AND BPPA AND (CAG OR ACC), all as
+// peers. statebased can only AND orgs, so the SignaturePolicyEnvelope is assembled directly.
+func setAwardPolicy(stub shim.ChaincodeStubInterface, peMSP, tenderID string) error {
+	var ids []*msp.MSPPrincipal
+	for _, id := range []string{peMSP, MSPBPPA, MSPCAG, MSPACC} {
+		role, err := proto.Marshal(&msp.MSPRole{Role: msp.MSPRole_PEER, MspIdentifier: id})
+		if err != nil {
+			return err
+		}
+		ids = append(ids, &msp.MSPPrincipal{PrincipalClassification: msp.MSPPrincipal_ROLE, Principal: role})
+	}
+	pol, err := proto.Marshal(&common.SignaturePolicyEnvelope{
+		Rule:       nOutOf(3, signedBy(0), signedBy(1), nOutOf(1, signedBy(2), signedBy(3))),
+		Identities: ids,
+	})
+	if err != nil {
+		return err
+	}
+	return setKeyPolicy(stub, pol, objTender, tenderID)
 }
 
 func saveTender(stub shim.ChaincodeStubInterface, t *Tender) error {
@@ -936,6 +993,11 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 	if err := saveTender(stub, t); err != nil {
 		return err
 	}
+	// Award stage (R9-R13): award fields live in the TENDER record, so from here on its key needs
+	// PE AND BPPA AND (CAG OR ACC) (report 5.4).
+	if err := setAwardPolicy(stub, t.PEMSP, tenderID); err != nil {
+		return err
+	}
 	return emit(ctx, EvtEvaluationFinalized, map[string]any{"tenderID": tenderID, "status": t.Status, "winnerBidderID": win.BidderID, "winningPrice": win.Price})
 }
 
@@ -1009,6 +1071,10 @@ func (c *ProcureContract) FileComplaint(ctx contractapi.TransactionContextInterf
 	if err := putObj(stub, cp, objComplaint, tenderID, complaintID); err != nil {
 		return err
 	}
+	// COMPLAINT key-level policy BPPA AND CAG (report 5.4): appeals are recorded independently.
+	if err := setOrgsPolicy(stub, objComplaint, []string{tenderID, complaintID}, MSPBPPA, MSPCAG); err != nil {
+		return err
+	}
 	t.OpenComplaints++
 	t.Status = StUnderReview
 	if err := saveTender(stub, t); err != nil {
@@ -1053,6 +1119,10 @@ func (c *ProcureContract) ResolveComplaint(ctx contractapi.TransactionContextInt
 	}
 	cp.Status, cp.DecisionHash, cp.ResolvedAt = decision, decisionHash, ts
 	if err := putObj(stub, cp, objComplaint, tenderID, complaintID); err != nil {
+		return err
+	}
+	// COMPLAINT key-level policy BPPA AND CAG (report 5.4): appeals are recorded independently.
+	if err := setOrgsPolicy(stub, objComplaint, []string{tenderID, complaintID}, MSPBPPA, MSPCAG); err != nil {
 		return err
 	}
 	if decision == DecisionUpheld {

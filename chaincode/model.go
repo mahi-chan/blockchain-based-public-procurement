@@ -13,6 +13,8 @@ package main
 // MSP identifiers.
 const (
 	MSPBPPA    = "BPPAMSP"
+	MSPCAG     = "CAGMSP" // Comptroller and Auditor General: co-endorses complaints and awards
+	MSPACC     = "ACCMSP" // Anti-Corruption Commission: alternative award witness to CAG
 	MSPBank    = "BankOracleMSP"
 	MSPFinance = "FinanceMSP"
 )
@@ -125,8 +127,6 @@ const (
 
 // Rule constants. All values are illustrative; configure per Public Procurement Rules.
 const (
-	SecondsPerDay = int64(86400)
-
 	LateAmendmentWindow            = 7 * SecondsPerDay // amendment closer than this to ClosingAt is "late"
 	MinExtensionAfterLateAmendment = 7 * SecondsPerDay // a late amendment must leave at least this long
 	OpeningQuorum                  = 3                 // distinct TOC members needed to open

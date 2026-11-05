@@ -13,11 +13,36 @@ export PATH=$HOME/.local/go/bin:$PATH
 gofmt -l .                       # prints nothing
 go build -buildvcs=false ./...
 go vet ./...
-go test ./... -cover
+go build -buildvcs=false -tags demotime ./...   # accelerated demo time scale, see below
+go test -buildvcs=false ./... -cover       # never with -tags demotime
 ```
 
 Module path `procurechain`, package `main`. Contract name `ProcureContract`.
 Tests use an in-memory fake stub and fake client identity (`fakes_test.go`), no Fabric network.
+
+## Time scale
+
+`SecondsPerDay` is 86400 in every normal build (`timescale.go`, `//go:build !demotime`). The only other value,
+1 day = 5 s, lives in `timescale_demo.go` under `//go:build demotime` and exists to run a whole tender
+life cycle in minutes on a demo network. It is never the default; the unit tests must be run without the tag.
+
+## Running as chaincode-as-a-service (CCaaS)
+
+`main.go` serves the chaincode over gRPC when `CHAINCODE_SERVER_ADDRESS` is set; otherwise it starts the classic way.
+
+| Variable | Meaning |
+|---|---|
+| `CHAINCODE_SERVER_ADDRESS` | listen address, e.g. `0.0.0.0:9999` (enables CCaaS) |
+| `CHAINCODE_ID` | package ID from `peer lifecycle chaincode install` (required with the address) |
+| `CHAINCODE_TLS_DISABLED` | `true` turns TLS off (local development only); any other value keeps TLS on |
+| `CHAINCODE_TLS_KEY_FILE`, `CHAINCODE_TLS_CERT_FILE` | PEM server key and certificate (TLS on) |
+| `CHAINCODE_CLIENT_CA_FILE` | PEM CA that signed the peer's client certificate; the peer is verified (mutual TLS) |
+
+Startup fails if TLS is on and any of the three files is missing or unreadable. `Dockerfile` builds a static binary
+(pinned `golang:1.27.3-alpine3.24`, final `alpine:3.24.3`, non-root uid 10001); `--build-arg GO_TAGS=demotime`
+builds the demo image. `ccaas/metadata.json` and `ccaas/connection.json` are the package templates: the deploy
+tooling must replace the PEM placeholders in `connection.json` and set `address` before packaging.
+The image build, install and smoke test have not been run yet (they need Docker).
 
 ## Determinism rules
 
@@ -38,7 +63,7 @@ ORACLE_BANK, TOC_MEMBER, TEC_CHAIR, HOPE, REVIEW_PANEL, ENGINEER, MONITOR, ORACL
 | Rule | Function | Caller role (MSP) | Key conditions |
 |---|---|---|---|
 | R0 | `RegisterBidder(bidderID, regNoHash, certFingerprint)` | REGISTRAR (BPPAMSP) | new ID, no `\|` in ID, regNoHash 64-hex; status ACTIVE |
-| R1 | `PublishTender(tenderID, title, method, docHash, estimateCommitment, bidSecurityAmount, minBidders, closingAt, openingAt)` | PE_OFFICIAL (PEMSP = caller MSP) | method OTM/LTM/RFQ; `closingAt-now >= MinTenderPeriod[method]`; `openingAt >= closingAt`; hashes 64-hex; sets key-level endorsement policy (peers of PEMSP AND BPPAMSP); status PUBLISHED, Version 1 |
+| R1 | `PublishTender(tenderID, title, method, docHash, estimateCommitment, bidSecurityAmount, minBidders, closingAt, openingAt)` | PE_OFFICIAL (PEMSP = caller MSP) | method OTM/LTM/RFQ; `closingAt-now >= MinTenderPeriod[method]`; `openingAt >= closingAt`; hashes 64-hex; sets TENDER key-level endorsement policy (peers of PEMSP AND BPPAMSP); status PUBLISHED, Version 1 |
 | R2 | `AmendTender(tenderID, newDocHash, newClosingAt, reasonHash)` | PE_OFFICIAL (PEMSP) | PUBLISHED; `now < ClosingAt`; `newClosingAt >= ClosingAt`; if `ClosingAt-now < 7d` then `newClosingAt >= now+7d` and flag LATE_AMENDMENT; OpeningAt shifts by the same delta; Version++; bids whose guarantee `validUntil < newClosingAt+120d` lose SecurityVerified |
 | R3 | `SubmitBid(tenderID, commitment, packageCID)` | BIDDER | registered, not debarred (`DEBARRED` and `until > now` rejects); PUBLISHED; `now < ClosingAt`; creates or replaces own bid, keeping SecurityVerified |
 | R4 | `RecordBidSecurity(tenderID, bidderID, guaranteeRef, amount, validUntil)` | ORACLE_BANK (BankOracleMSP) | bid COMMITTED; `now < OpeningAt`; `amount >= BidSecurityAmount`; `validUntil >= ClosingAt+120d` |
@@ -46,9 +71,9 @@ ORACLE_BANK, TOC_MEMBER, TEC_CHAIR, HOPE, REVIEW_PANEL, ENGINEER, MONITOR, ORACL
 | R6 | `CloseTender(tenderID)` | anyone | PUBLISHED; `now >= ClosingAt`; stores SEAL; 0 bids: FAILED + NO_BIDS; 1 bid: SINGLE_BID; `< MinBidders`: BELOW_MIN_BIDDERS (tender still CLOSED) |
 | R7 | `ApproveOpening(tenderID)` | TOC_MEMBER | CLOSED; `now >= OpeningAt`; distinct member IDs; 3 approvals: OPENED |
 | R8 | `RevealBid(tenderID, bidderID, price, salt) -> status` | that bidder or any TOC_MEMBER | OPENED; bid COMMITTED; match: REVEALED; mismatch by the bidder itself: INVALID + COMMITMENT_MISMATCH and **no error** (an error would roll the flag back); mismatch by a TOC_MEMBER: error, bid untouched |
-| R9 | `FinalizeEvaluation(tenderID, officialEstimate, estimateSalt, nonResponsive[])` | TEC_CHAIR (PEMSP) | OPENED; estimate commitment must open (else error); unrevealed bids need `now >= OpeningAt+3d`, then INVALID + NOT_REVEALED; candidates REVEALED, SecurityVerified, not listed, not debarred (DEBARRED_EXCLUDED); none: FAILED + NO_RESPONSIVE_BID; winner = lowest price, then earliest SubmittedAt, then bidderID; flags ABNORMALLY_LOW, ABOVE_ESTIMATE, PRICE_CLUSTER |
+| R9 | `FinalizeEvaluation(tenderID, officialEstimate, estimateSalt, nonResponsive[])` | TEC_CHAIR (PEMSP) | OPENED; estimate commitment must open (else error); unrevealed bids need `now >= OpeningAt+3d`, then INVALID + NOT_REVEALED; candidates REVEALED, SecurityVerified, not listed, not debarred (DEBARRED_EXCLUDED); none: FAILED + NO_RESPONSIVE_BID; winner = lowest price, then earliest SubmittedAt, then bidderID; flags ABNORMALLY_LOW, ABOVE_ESTIMATE, PRICE_CLUSTER; on a winner replaces the TENDER key policy with the award policy |
 | R10 | `ApproveAward(tenderID)` | HOPE (PEMSP) | EVALUATED; AWARD_PROPOSED; `StandstillEndsAt = now+7d` |
-| R11 | `FileComplaint(tenderID, complaintID, groundsHash)` | BIDDER with a bid on the tender | AWARD_PROPOSED or UNDER_REVIEW; `now < StandstillEndsAt`; status UNDER_REVIEW, OpenComplaints++ |
+| R11 | `FileComplaint(tenderID, complaintID, groundsHash)` | BIDDER with a bid on the tender | AWARD_PROPOSED or UNDER_REVIEW; `now < StandstillEndsAt`; status UNDER_REVIEW, OpenComplaints++; sets COMPLAINT key policy BPPAMSP AND CAGMSP |
 | R12 | `ResolveComplaint(tenderID, complaintID, decision, decisionHash)` | REVIEW_PANEL (BPPAMSP) | complaint OPEN; UPHELD: tender back to OPENED, winner and standstill cleared, other OPEN complaints MOOT; DISMISSED: OpenComplaints--, at 0 back to AWARD_PROPOSED (same standstill end) |
 | R13 | `FinalizeAward(tenderID)` | anyone | AWARD_PROPOSED; `now >= StandstillEndsAt`; OpenComplaints == 0; AWARDED |
 | R14 | `RecordPerformanceSecurity(tenderID, ref, amount)` | ORACLE_BANK (BankOracleMSP) | AWARDED; `now <= AwardedAt+28d`: CONTRACTED, later: error |
@@ -68,6 +93,20 @@ MilestoneApprovalRecorded, PaymentRequested, PaymentRecorded.
 
 Flags: LATE_AMENDMENT, NO_BIDS, SINGLE_BID, BELOW_MIN_BIDDERS, COMMITMENT_MISMATCH, NOT_REVEALED,
 DEBARRED_EXCLUDED, NO_RESPONSIVE_BID, ABNORMALLY_LOW, ABOVE_ESTIMATE, PRICE_CLUSTER, AWARD_LAPSED, LATE_PAYMENT.
+
+## Key-level endorsement policies
+
+Set with the shim's state-based endorsement API; all principals are `peer` role. The test suite decodes the stored
+`SignaturePolicyEnvelope` and checks which sets of signing organisations satisfy it.
+
+| Key | Set by | Policy |
+|---|---|---|
+| `TENDER` | `PublishTender` (R1) | PEMSP AND BPPAMSP |
+| `TENDER` (award fields live here) | `FinalizeEvaluation` (R9), when a winner is chosen; stays through R10-R13 and any re-evaluation | PEMSP AND BPPAMSP AND (CAGMSP OR ACCMSP), i.e. 3-of-3 over [PE, BPPA, 1-of-2(CAG, ACC)] |
+| `COMPLAINT(tenderID,complaintID)` | `FileComplaint` (R11) | BPPAMSP AND CAGMSP (also governs `ResolveComplaint`) |
+
+A tender that fails (no bids, no responsive bid) never gets the award policy. The report's separate AWARD key is not
+split out: award fields stay inside the TENDER record, so the stricter policy applies to the whole record from R9 on.
 
 ## State
 
@@ -111,7 +150,8 @@ All hashes are lowercase hex SHA-256.
 
 ## Limitations
 
-* Not deployed to a live Fabric network here (Docker is unavailable); verified with unit tests against an in-memory fake stub only. The key-level endorsement policy is set and checked in tests but not enforced by a real peer.
+* Not deployed to a live Fabric network here (Docker is unavailable); verified with unit tests against an in-memory fake stub only. The key-level endorsement policies are set and checked in tests but not enforced by a real peer.
+* The CCaaS image build, install and peer-CLI smoke test have not been run (Docker access pending).
 * Threshold decryption of bids is off-chain; `ApproveOpening` only records the k-of-n committee approval.
 * Conflict-of-interest checks are off-chain; the chaincode does not know who is related to whom.
 * Oracle (bank, IBAS) data is trusted through the oracle's MSP identity and role; no guarantee document or signature is verified on-chain.

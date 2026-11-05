@@ -23,6 +23,8 @@ Deliverable is the report (required) plus optional compilable chaincode. Nothing
 - Private GitHub repo: https://github.com/mahi-chan/assignment (compiled binary and preview builds are gitignored)
 
 ## In progress
+- Phase 3, chaincode part (branch impl/phase-3-chaincode, PR open, not merged): demo time scale via build tag (production stays 86400, `-tags demotime` = 1 day 5 s), CCaaS server mode with mutual TLS from env, Dockerfile (golang:1.27.3-alpine3.24 -> alpine:3.24.3, non-root, GO_TAGS build arg), ccaas/metadata.json + connection.json templates; promoted Tasks 11.1 (COMPLAINT key policy BPPA AND CAG) and 11.2 (exact award policy PE AND BPPA AND (CAG OR ACC) as a hand-built SignaturePolicyEnvelope, set on the TENDER key at FinalizeEvaluation when a winner is chosen). 11.3 (clock-skew check) left out. Go tests 83.6% coverage.
+- Waiting on Docker access: Task 3.3 run (image build, package, install, approve, commit) and Task 3.4 (peer-CLI smoke test). Image build was not attempted.
 - Implementing the runnable system: plan in docs/IMPLEMENTATION_PLAN.md (Phases 0–11; MVP = Phases 0–4, about 15–20 h, ends with `./scripts/demo.sh` running a full tender lifecycle on a live Fabric network). No phase started yet.
 
 ## Next
@@ -31,6 +33,7 @@ Deliverable is the report (required) plus optional compilable chaincode. Nothing
 - You: fill name / student ID / teacher name, open the .docx in Word to confirm ≤15 pages, zip chaincode/, send email
 
 ## Open questions
+- Phase 3 ruling: award policy is set at R9 (FinalizeEvaluation), not R10 as the plan text says, because the report scopes the AWARD policy to R9-R13. Say if you want it moved to ApproveAward.
 - Implementation (see docs/IMPLEMENTATION_PLAN.md, Open questions): award endorsement policy (PE AND BPPA AND CAG vs exact OR), demo time scale (1 day = 5 s), Fabric version (3.1.1 assumed), Caliper vs Go load generator, commit per phase on impl/phase-N branches or not
 - Does the course expect a running demo (deployed Fabric test network)? The assignment brief lists code as optional, so none was built
 - Name, student ID, course code/title for cover and email subject

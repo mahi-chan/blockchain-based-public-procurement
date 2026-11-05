@@ -21,6 +21,7 @@ type fakeStub struct {
 	eventData []byte
 	events    int // SetEvent calls in the current tx
 	valParams map[string][]byte
+	valErr    error // injected SetStateValidationParameter failure
 }
 
 func newFakeStub() *fakeStub {
@@ -68,6 +69,9 @@ func (f *fakeStub) SetEvent(name string, payload []byte) error {
 	return nil
 }
 func (f *fakeStub) SetStateValidationParameter(k string, ep []byte) error {
+	if f.valErr != nil {
+		return f.valErr
+	}
 	f.valParams[k] = ep
 	return nil
 }
