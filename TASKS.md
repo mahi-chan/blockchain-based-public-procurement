@@ -20,9 +20,11 @@ Deliverable is the report (required) plus optional compilable chaincode. Nothing
 - Peer review (est. 84/100 before fixes): all 12 must-fix items applied (citation placement, enforceable key-level endorsement policies, ACC endorsing peer, explicit governance policy, collision-resistance binding, bidder pseudonyms, TOC/BPPA/CAG key shares, time-check wording, rule gaps, FR→rule tags)
 - Code review: 1 high + 3 medium + 2 low fixed; fake ledger now hides own writes like Fabric; 37 tests, 83.4% coverage
 - Prose scan for AI-writing tells (targeted grep, not a full humanizer pass); final build 15 preview pages, 7 figures, 16 tables, 32 references all cited
+- Phase 4 code (branch impl/phase-4-client, not yet merged): `app/` Go module `pcbd` with `internal/sealed` (commitments matching the chaincode byte for byte, 0600/0700 secret store that refuses overwrite without `--force`), `internal/fabric` (org table, fabric-gateway v1.13.0 Session over mandatory TLS, per-call context timeouts, error mapping), `cmd/pcbd` CLI, and `scripts/demo.sh` v1. Unit tests only (a fake TLS gateway server covers connect/evaluate/timeout/untrusted-CA); gofmt, vet, build, `go test ./... -cover` clean
 - Private GitHub repo: https://github.com/mahi-chan/assignment (compiled binary and preview builds are gitignored)
 
 ## In progress
+- Phase 4 live verification pending: needs Phases 1-3 merged and Docker access. Still to run: `pcbd` against the live network (Task 4.2 step 4), `./scripts/demo.sh` expected tail, and two consecutive runs both exit 0 (Review Focus 5). `scripts/demo.sh` was only syntax-checked and dry-run against stub tools (shellcheck not installed)
 - Implementing the runnable system: plan in docs/IMPLEMENTATION_PLAN.md (Phases 0–11; MVP = Phases 0–4, about 15–20 h, ends with `./scripts/demo.sh` running a full tender lifecycle on a live Fabric network). No phase started yet.
 
 ## Next

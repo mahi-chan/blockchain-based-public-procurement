@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# ProcureChain-BD demo v1: from an empty machine state to a PAID milestone.
+#
+# Brings the Fabric network up (network/network.sh), deploys the chaincode built
+# with the demo time scale (1 day = 5 s), then drives two tenders through the
+# life cycle with the pcbd CLI:
+#   DEMO-A  4 bids, opening, one wrong reveal, evaluation, award, contract, payment
+#   DEMO-B  a single bid (red flags)
+# Safe to re-run: it starts with `network.sh down` and wipes ./.pcbd.
+#
+# Environment (all optional):
+#   DEMO_DAY_SECONDS  length of one "day" in seconds; must match the chaincode build (default 5)
+#   DEMO_SLACK        extra seconds between publishing and bid closing (default 45)
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$ROOT"
+
+NET="$ROOT/network"
+PCBD="$ROOT/app/bin/pcbd"
+D=${DEMO_DAY_SECONDS:-5}
+SLACK=${DEMO_SLACK:-45}
+export PCBD_NETWORK="$NET"
+export PCBD_SECRETS="$ROOT/.pcbd"
+
+step=0
+say() { step=$((step + 1)); printf '\n[%02d] %s\n' "$step" "$*"; }
+die() { echo "ERROR: $*" >&2; exit 1; }
+on_exit() {
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then echo "DEMO FAILED at step $step (exit $rc)" >&2; fi
+}
+trap on_exit EXIT
+
+pc() { local who=$1; shift; "$PCBD" --as "$who" "$@"; }
+inv() { local who=$1; shift; pc "$who" invoke "$@"; }
+sha() { printf '%s' "$1" | sha256sum | cut -c1-64; }
+salt_of() { jq -r .Salt "$PCBD_SECRETS/$1-$2.json"; }
+
+# wait_until <unix time> <what>: sleep until the clock is strictly past the deadline.
+wait_until() {
+  local ts=$1 what=$2 left
+  left=$((ts + 1 - $(date +%s)))
+  if [ "$left" -gt 0 ]; then echo "    waiting ~${left}s for $what"; fi
+  while [ "$(date +%s)" -le "$ts" ]; do sleep 1; done
+}
+
+say "Checking prerequisites"
+export PATH="$HOME/.local/go/bin:$HOME/fabric/bin:$PATH"
+if [ -f "$NET/env.sh" ]; then
+  set +u
+  # shellcheck source=/dev/null
+  . "$NET/env.sh"
+  set -u
+fi
+for tool in docker jq openssl sha256sum go peer; do
+  command -v "$tool" >/dev/null 2>&1 || die "'$tool' not found in PATH (see docs/IMPLEMENTATION_PLAN.md, Phase 0)"
+done
+docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon (is it running, and is your user in the docker group?)"
+peer version >/dev/null 2>&1 || die "'peer version' failed; install the Fabric binaries (Phase 0)"
+[ -x "$NET/network.sh" ] || die "$NET/network.sh is missing or not executable (Phases 1-3 not applied?)"
+
+say "Starting from a clean slate: network down, up, channel, enroll, deploy chaincode (demo time scale)"
+"$NET/network.sh" down
+"$NET/network.sh" up
+"$NET/network.sh" channel
+"$NET/network.sh" enroll
+"$NET/network.sh" deploy demo
+
+say "Building the pcbd CLI and clearing old bid secrets"
+(cd app && go build -o bin/pcbd ./cmd/pcbd)
+rm -rf "$PCBD_SECRETS"
+
+say "BPPA registrar registers bidders B001-B004"
+for n in 1 2 3 4; do
+  id="B00$n"
+  cert=$(ls "$NET/organizations/peerOrganizations/bppa.pcbd.bd/users/bidder$n@bppa.pcbd.bd/msp/signcerts/"*.pem | head -n 1)
+  fp=$(openssl x509 -in "$cert" -outform DER | sha256sum | cut -c1-64)
+  inv bppa/registrar1 RegisterBidder "$id" "$(sha "REG-$id")" "$fp" >/dev/null
+  echo "    registered $id"
+done
+
+LAST_CLOSING=0
+# publish <tender> <estimate>: PE commits to the estimate and publishes an RFQ (min 3 bidders).
+publish() {
+  local t=$1 est=$2 commit closing
+  commit=$(pc lged/pe1 commit-estimate --tender "$t" --estimate "$est")
+  closing=$(($(date +%s) + 8 * D + SLACK))
+  inv lged/pe1 PublishTender "$t" "Demo road $t" RFQ "$(sha "tender-doc-$t")" "$commit" 10000 3 "$closing" "$((closing + D))" >/dev/null
+  LAST_CLOSING=$closing
+  echo "    published $t (closing in $((closing - $(date +%s)))s)"
+}
+# bid <tender> <bidder user> <price>: commit locally, submit only the commitment.
+bid() {
+  local t=$1 who=$2 price=$3 commit
+  commit=$(pc "$who" commit-bid --tender "$t" --price "$price")
+  inv "$who" SubmitBid "$t" "$commit" "ipfs://demo/$t/${who#*/}" >/dev/null
+  echo "    $who submitted a sealed bid"
+}
+
+say "LGED publishes tender DEMO-A (RFQ, estimate committed, bid security 10000, min 3 bidders)"
+publish DEMO-A 1000000
+CLOSE_A=$LAST_CLOSING
+say "Four bidders submit sealed bids to DEMO-A (only commitments go on chain)"
+bid DEMO-A bppa/bidder1 950000
+bid DEMO-A bppa/bidder2 1200000
+bid DEMO-A bppa/bidder3 700000
+bid DEMO-A bppa/bidder4 900000
+say "Bangladesh Bank records bid security for B001-B003 (B004 has none)"
+for id in B001 B002 B003; do
+  inv bb/bank1 RecordBidSecurity DEMO-A "$id" "BG-$id" 10000 "$((CLOSE_A + 121 * D))" >/dev/null
+  echo "    bid security recorded for $id"
+done
+
+say "LGED publishes tender DEMO-B; only B001 bids"
+publish DEMO-B 500000
+CLOSE_B=$LAST_CLOSING
+bid DEMO-B bppa/bidder1 480000
+
+say "Waiting for the bid deadline, then closing both tenders (anyone may close)"
+last=$CLOSE_A
+if [ "$CLOSE_B" -gt "$last" ]; then last=$CLOSE_B; fi
+wait_until "$last" "the bid deadline"
+inv civil/public CloseTender DEMO-A >/dev/null
+inv civil/public CloseTender DEMO-B >/dev/null
+echo "    DEMO-A seal root: $(pc civil/public query GetSeal DEMO-A | jq -r .root)"
+commit_b001=$(jq -r .Commitment "$PCBD_SECRETS/DEMO-A-B001.json")
+echo "    B001 bid on the public seal: $(pc civil/public verify-bid --tender DEMO-A --commitment "$commit_b001")"
+
+say "Tender opening committee approves opening of DEMO-A (3 members from LGED and CAG)"
+wait_until "$((CLOSE_A + D))" "the opening time"
+inv lged/toc1 ApproveOpening DEMO-A >/dev/null
+inv lged/toc2 ApproveOpening DEMO-A >/dev/null
+inv cag/toc-cag ApproveOpening DEMO-A >/dev/null
+echo "    DEMO-A status: $(pc civil/public query GetTender DEMO-A | jq -r .status)"
+
+say "Bidders reveal; B004 reveals a wrong price and is marked INVALID"
+for n in 1 2 3; do
+  echo "    B00$n reveal: $(pc "bppa/bidder$n" reveal --tender DEMO-A)"
+done
+echo "    B004 reveal with wrong price: $(inv bppa/bidder4 RevealBid DEMO-A B004 900001 "$(salt_of DEMO-A B004)")"
+
+say "TEC chair opens the estimate commitment and finalises the evaluation"
+inv lged/tec1 FinalizeEvaluation DEMO-A 1000000 "$(salt_of DEMO-A ESTIMATE)" '[]' >/dev/null
+echo "    evaluated: $(pc civil/public query GetTender DEMO-A | jq -r '"winner=\(.winnerBidderID) price=\(.winningPrice)"')"
+
+say "HOPE approves the award; standstill period runs; award is finalised; bank records performance security"
+inv lged/hope1 ApproveAward DEMO-A >/dev/null
+standstill_end=$(pc civil/public query GetTender DEMO-A | jq -r .standstillEndsAt)
+wait_until "$standstill_end" "the standstill period"
+inv civil/public FinalizeAward DEMO-A >/dev/null
+inv bb/bank1 RecordPerformanceSecurity DEMO-A PS-1 70000 >/dev/null
+echo "    DEMO-A status: $(pc civil/public query GetTender DEMO-A | jq -r .status)"
+
+say "Milestone 1: engineer and civil-society monitor approve, IBAS records the payment"
+ev=$(sha "milestone-1-evidence-DEMO-A")
+inv lged/eng1 ApproveMilestone DEMO-A 1 "$ev" >/dev/null
+inv civil/monitor1 ApproveMilestone DEMO-A 1 "$ev" >/dev/null
+echo "    milestone 1: $(pc civil/public query GetMilestone DEMO-A 1 | jq -r .status)"
+inv finance/ibas1 RecordPayment DEMO-A 1 IBAS-1 >/dev/null
+
+say "Summary"
+flag_line() { pc civil/public flags "$1" | awk '{print $1 " " $2}' | paste -sd'|' | sed 's/|/ | /g'; }
+a=$(pc civil/public query GetTender DEMO-A)
+b=$(pc civil/public query GetTender DEMO-B)
+printf 'DEMO-A  status=%s  winner=%s price=%s  milestone1=%s\n' \
+  "$(jq -r .status <<<"$a")" "$(jq -r .winnerBidderID <<<"$a")" "$(jq -r .winningPrice <<<"$a")" \
+  "$(pc civil/public query GetMilestone DEMO-A 1 | jq -r .status)"
+echo "  flags: $(flag_line DEMO-A)"
+printf 'DEMO-B  status=%s\n' "$(jq -r .status <<<"$b")"
+echo "  flags: $(flag_line DEMO-B)"
+echo "DEMO COMPLETE"

@@ -5,3 +5,8 @@ report/build/preview.pdf
 .gstack/
 __pycache__/
 *.pyc
+
+# Phase 4 client artifacts (docs/IMPLEMENTATION_PLAN.md)
+app/bin/
+.pcbd/
+opening-shares/
