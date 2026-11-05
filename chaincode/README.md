@@ -55,7 +55,7 @@ The image build, install and smoke test have not been run yet (they need Docker)
 
 ## Identity
 
-Role from certificate attribute `role`; bidder identity from attribute `bidderId`; member identity
+Role from certificate attribute `role` (BIDDER only from BPPAMSP, which enrols bidders); bidder identity from attribute `bidderId`; member identity
 from `GetID()`; organisation from `GetMSPID()`. PE-side roles (PE_OFFICIAL on amend/milestone,
 TEC_CHAIR, HOPE) must be in the tender's `PEMSP`. Roles: REGISTRAR, PE_OFFICIAL, BIDDER,
 ORACLE_BANK, TOC_MEMBER, TEC_CHAIR, HOPE, REVIEW_PANEL, ENGINEER, MONITOR, ORACLE_IBAS.
@@ -76,7 +76,7 @@ ORACLE_BANK, TOC_MEMBER, TEC_CHAIR, HOPE, REVIEW_PANEL, ENGINEER, MONITOR, ORACL
 | R9 | `FinalizeEvaluation(tenderID, officialEstimate, estimateSalt, nonResponsive[])` | TEC_CHAIR (PEMSP) | OPENED; estimate commitment must open (else error); unrevealed bids need `now >= OpeningAt+3d`, then INVALID + NOT_REVEALED; candidates REVEALED, SecurityVerified, not listed, not debarred (DEBARRED_EXCLUDED); none: AWARD status FAILED + NO_RESPONSIVE_BID; winner = lowest price, then earliest SubmittedAt, then bidderID; flags ABNORMALLY_LOW, ABOVE_ESTIMATE, PRICE_CLUSTER; writes the AWARD key (status EVALUATED), never TENDER |
 | R10 | `ApproveAward(tenderID)` | HOPE (PEMSP) | EVALUATED; writes AWARD: AWARD_PROPOSED, `StandstillEndsAt = now+7d` |
 | R11 | `FileComplaint(tenderID, complaintID, groundsHash)` | BIDDER with a bid on the tender | AWARD_PROPOSED or UNDER_REVIEW; `now < StandstillEndsAt`; writes only the new COMPLAINT key (policy BPPAMSP AND CAGMSP); UNDER_REVIEW and OpenComplaints are derived from the OPEN complaints, so the PE's peer is not needed |
-| R12 | `ResolveComplaint(tenderID, complaintID, decision, decisionHash)` | REVIEW_PANEL (BPPAMSP) | complaint OPEN; DISMISSED: writes the COMPLAINT key only (tender returns to AWARD_PROPOSED, same standstill end, once no complaint is OPEN); UPHELD: other OPEN complaints MOOT and the AWARD record is reverted (status cleared, winner and standstill cleared, tender back to OPENED), which needs the AWARD policy and therefore the PE's peer |
+| R12 | `ResolveComplaint(tenderID, complaintID, decision, decisionHash)` | REVIEW_PANEL (BPPAMSP) | complaint OPEN; DISMISSED: writes the COMPLAINT key only (tender returns to AWARD_PROPOSED, same standstill end, once no complaint is OPEN); UPHELD: other OPEN complaints MOOT; writes COMPLAINT keys only. The reverted award is derived (see record split), so the PE's peer is not needed |
 | R13 | `FinalizeAward(tenderID)` | anyone | AWARD_PROPOSED (so no OPEN complaint); `now >= StandstillEndsAt`; writes AWARD: AWARDED |
 | R14 | `RecordPerformanceSecurity(tenderID, ref, amount)` | ORACLE_BANK (BankOracleMSP) | AWARDED; `now <= AwardedAt+28d`: writes AWARD: CONTRACTED, later: error |
 | R14b | `FlagAwardLapsed(tenderID)` | anyone | AWARDED and `now > AwardedAt+28d`: flag AWARD_LAPSED |
@@ -119,15 +119,25 @@ winner, winning price, official estimate, non-responsive list, `StandstillEndsAt
 performance security reference. An empty AWARD status means the tender status is still the TENDER one. `GetTender`
 returns the merged view in the same JSON shape as before the split; `UNDER_REVIEW` and `openComplaints` are derived
 from the OPEN `COMPLAINT` keys while the award is proposed. No award-stage transaction writes `TENDER`, and
-`FileComplaint` and a DISMISSED `ResolveComplaint` write neither `TENDER` nor `AWARD`.
+`FileComplaint` and `ResolveComplaint` (DISMISSED or UPHELD) write neither `TENDER` nor `AWARD`.
+
+UPHELD revert is derived, not written. `AWARD.cycle` counts evaluation rounds (+1 per `FinalizeEvaluation`) and each
+complaint records the round it was filed in. While the award is `AWARD_PROPOSED`, an UPHELD complaint of the current
+round makes `GetTender` show the tender at its own status (OPENED) with winner, price, standstill and non-responsive list
+cleared; `FinalizeEvaluation` then accepts a re-evaluation, which starts a new round so the old UPHELD complaint no
+longer applies. Everything is deterministic (no timestamps are compared).
 
 Limits of key-level policies:
 
 * A key-level policy binds only once the key exists. The transaction that creates a key (`PublishTender` for TENDER and
   AWARD, `FileComplaint` for COMPLAINT) is endorsed under the chaincode-level policy (BPPA AND BCC), which is therefore
   trusted for key creation.
-* An UPHELD decision must reach the PE's peer because the revert writes `AWARD`. `FileComplaint` and DISMISSED never need
-  the PE, so the PE cannot suppress complaints; it can still delay an UPHELD revert, R13 and R14 by withholding endorsement.
+* The PE has no veto over complaints: `FileComplaint` and both decisions of `ResolveComplaint` need only BPPA, BCC or CAG
+  peers. The PE's peers can still stall R9, R10, R13 and R14 (liveness) by withholding endorsement.
+* Residual trust boundaries: evaluation inputs (BID, SEAL, bid security from R4, reveals) are written under the chaincode-level
+  policy BPPA AND BCC, not the award policy. The transaction timestamp is client-supplied and only bounded by the endorsers'
+  clocks (about +-15 minutes in practice; not checked in this chaincode), and under `-tags demotime` that error is worth
+  hundreds of demo days. Bidders are accepted only from BPPAMSP; PE_OFFICIAL is bound to the tender's PEMSP after publication.
 * R14 now needs the AWARD policy rather than BPPA AND BCC as report section 5.4 lists for oracle facts.
 
 ### Endorsement matrix
@@ -143,11 +153,10 @@ key-level policy (new keys, BID, BIDDER, FLAG, SEAL, MILESTONE) fall under the c
 | `SubmitBid`, `RecordBidSecurity`, `WithdrawBid`, `RevealBid` | BID (RevealBid also FLAG) | BPPA, BCC |
 | `CloseTender` | TENDER, SEAL, FLAG | PE, BPPA, BCC |
 | `ApproveOpening` | TENDER | PE, BPPA |
-| `FinalizeEvaluation` (R9) | BID and FLAG when it invalidates or flags, AWARD | PE, BPPA, (CAG or ACC), and BCC when BID or FLAG is written |
+| `FinalizeEvaluation` (R9), including the failed-evaluation branch | BID and FLAG when it invalidates or flags, AWARD (also written when no bid is responsive) | PE, BPPA, (CAG or ACC), and BCC when BID or FLAG is written |
 | `ApproveAward` (R10), `FinalizeAward` (R13), `RecordPerformanceSecurity` (R14) | AWARD | PE, BPPA, (CAG or ACC) |
 | `FileComplaint` (R11) | COMPLAINT (new) | BPPA, BCC |
-| `ResolveComplaint` (R12) DISMISSED | COMPLAINT | BPPA, CAG |
-| `ResolveComplaint` (R12) UPHELD | COMPLAINT, AWARD | PE, BPPA, CAG |
+| `ResolveComplaint` (R12), DISMISSED or UPHELD | COMPLAINT | BPPA, CAG |
 | `FlagAwardLapsed`, `ApproveMilestone`, `RecordPayment` | FLAG, MILESTONE | BPPA, BCC |
 
 PE means the peers of the tender's own `PEMSP`.

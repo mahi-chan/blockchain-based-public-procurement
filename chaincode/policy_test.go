@@ -222,12 +222,91 @@ func TestComplaintsDoNotWriteTenderOrAward(t *testing.T) {
 		t.Fatalf("derived status %+v", tn)
 	}
 	e.ok(e.cc.ResolveComplaint(e.panel(evalT+2), "T1", "C2", DecisionUpheld, hx("d")))
-	if e.raw("TENDER", "T1") != tender0 {
-		t.Fatal("upheld decision wrote TENDER")
+	// UPHELD writes COMPLAINT keys only (BPPA AND CAG): the PE's peer cannot veto it
+	if e.raw("TENDER", "T1") != tender0 || e.raw("AWARD", "T1") != award0 {
+		t.Fatal("upheld decision wrote TENDER or AWARD")
 	}
-	if e.raw("AWARD", "T1") == award0 {
-		t.Fatal("upheld decision did not revert AWARD")
+	tn := e.tender("T1")
+	if tn.Status != StOpened || tn.WinnerBidderID != "" || tn.WinningPrice != 0 || tn.StandstillEndsAt != 0 || tn.OpenComplaints != 0 || len(tn.NonResponsive) != 0 {
+		t.Fatalf("reverted view %+v", tn)
 	}
+}
+
+// UPHELD -> re-evaluation re-awards -> a second complaint cycle works end to end; the view is right in every state.
+func TestUpheldReawardAndSecondComplaintCycle(t *testing.T) {
+	e := newEnv(t)
+	e.toEvaluated("T1", []int64{900000, 950000, 990000})
+	evalT := openingOf() + 2
+	e.ok(e.cc.ApproveAward(e.hope(evalT), "T1"))
+	if tn := e.tender("T1"); tn.Status != StAwardProposed || tn.WinnerBidderID != "B1" {
+		t.Fatalf("%+v", tn)
+	}
+	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B2"), "T1", "C1", hx("g")))
+	if tn := e.tender("T1"); tn.Status != StUnderReview || tn.OpenComplaints != 1 || tn.WinnerBidderID != "B1" {
+		t.Fatalf("%+v", tn)
+	}
+	e.ok(e.cc.ResolveComplaint(e.panel(evalT+2), "T1", "C1", DecisionUpheld, hx("d")))
+	if tn := e.tender("T1"); tn.Status != StOpened || tn.WinnerBidderID != "" {
+		t.Fatalf("%+v", tn)
+	}
+	// the reverted award cannot be proposed, finalized or complained about
+	e.fail(e.cc.ApproveAward(e.hope(evalT+3), "T1"), "EVALUATED")
+	e.fail(e.cc.FinalizeAward(e.anyone(evalT+StandstillPeriod+9), "T1"), "AWARD_PROPOSED")
+	e.fail(e.cc.FileComplaint(e.bidder(evalT+3, "B3"), "T1", "C9", hx("g")), "AWARD_PROPOSED")
+	// re-evaluation excluding the previous winner re-awards
+	e.ok(e.cc.FinalizeEvaluation(e.tec(evalT+3), "T1", estimate, e.estSalt(), []string{"B1"}))
+	if tn := e.tender("T1"); tn.Status != StEvaluated || tn.WinnerBidderID != "B2" || tn.OpenComplaints != 0 {
+		t.Fatalf("%+v", tn)
+	}
+	e.ok(e.cc.ApproveAward(e.hope(evalT+4), "T1"))
+	tn := e.tender("T1")
+	if tn.Status != StAwardProposed || tn.WinnerBidderID != "B2" || tn.StandstillEndsAt != evalT+4+StandstillPeriod {
+		t.Fatalf("old UPHELD complaint leaked into the new cycle: %+v", tn)
+	}
+	// second cycle: dismissed complaint, then the award goes through
+	e.ok(e.cc.FileComplaint(e.bidder(evalT+5, "B3"), "T1", "C2", hx("g")))
+	e.ok(e.cc.ResolveComplaint(e.panel(evalT+6), "T1", "C2", DecisionDismissed, hx("d")))
+	if e.tender("T1").Status != StAwardProposed {
+		t.Fatalf("%+v", e.tender("T1"))
+	}
+	e.ok(e.cc.FinalizeAward(e.anyone(evalT+4+StandstillPeriod), "T1"))
+	if tn := e.tender("T1"); tn.Status != StAwarded || tn.WinnerBidderID != "B2" {
+		t.Fatalf("%+v", tn)
+	}
+	// and a second UPHELD in the second cycle also reverts it
+	e2 := newEnv(t)
+	e2.toEvaluated("T2", []int64{900000, 950000})
+	e2.ok(e2.cc.ApproveAward(e2.hope(evalT), "T2"))
+	e2.ok(e2.cc.FileComplaint(e2.bidder(evalT+1, "B2"), "T2", "C1", hx("g")))
+	e2.ok(e2.cc.ResolveComplaint(e2.panel(evalT+2), "T2", "C1", DecisionUpheld, hx("d")))
+	e2.ok(e2.cc.FinalizeEvaluation(e2.tec(evalT+3), "T2", estimate, e2.estSalt(), []string{"B1"}))
+	e2.ok(e2.cc.ApproveAward(e2.hope(evalT+4), "T2"))
+	e2.ok(e2.cc.FileComplaint(e2.bidder(evalT+5, "B1"), "T2", "C2", hx("g")))
+	e2.ok(e2.cc.ResolveComplaint(e2.panel(evalT+6), "T2", "C2", DecisionUpheld, hx("d")))
+	if tn := e2.tender("T2"); tn.Status != StOpened || tn.WinnerBidderID != "" {
+		t.Fatalf("%+v", tn)
+	}
+}
+
+// Bidders are enrolled by BPPA's CA: a BIDDER cert from any other MSP is rejected.
+func TestBidderRoleOnlyFromBPPA(t *testing.T) {
+	e := newEnv(t)
+	e.register("B1")
+	e.publish("T1", 1)
+	foreign := e.ctx(t0+day, RoleBidder, "BidderMSP", "id-B1", "B1")
+	c := BidCommitment("T1", "B1", 900000, hx("s"))
+	e.fail(e.cc.SubmitBid(foreign, "T1", c, "cid"), "MSP")
+	e.fail(e.cc.FileComplaint(e.ctx(t0+day, RoleBidder, "BidderMSP", "id-B1", "B1"), "T1", "C1", hx("g")), "MSP")
+	e.ok(e.cc.SubmitBid(e.bidder(t0+day, "B1"), "T1", c, "cid"))
+}
+
+func TestMissingAwardKeyIsAnError(t *testing.T) {
+	e := newEnv(t)
+	e.publish("T1", 1)
+	key, _ := e.stub.CreateCompositeKey("AWARD", []string{"T1"})
+	delete(e.stub.state, key)
+	_, err := e.cc.GetTender(e.anyone(t0), "T1")
+	e.fail(err, "award")
 }
 
 func TestUpheldThenFailedReevaluation(t *testing.T) {

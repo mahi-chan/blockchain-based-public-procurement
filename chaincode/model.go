@@ -197,6 +197,7 @@ type Tender struct {
 type Award struct {
 	DocType           string   `json:"docType"`
 	TenderID          string   `json:"tenderID"`
+	Cycle             int      `json:"cycle"`  // evaluation round, +1 per FinalizeEvaluation; complaints record the round they were filed in
 	Status            string   `json:"status"` // "", EVALUATED, AWARD_PROPOSED, AWARDED, CONTRACTED or FAILED
 	OfficialEstimate  int64    `json:"officialEstimate"`
 	NonResponsive     []string `json:"nonResponsive"`
@@ -258,6 +259,7 @@ type Complaint struct {
 	DecisionHash string `json:"decisionHash"`
 	FiledAt      int64  `json:"filedAt"`
 	ResolvedAt   int64  `json:"resolvedAt"`
+	Cycle        int    `json:"cycle"` // AWARD evaluation round the complaint was filed in
 }
 
 // Flag is a transparency flag raised by the rules.
