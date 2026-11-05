@@ -127,6 +127,11 @@ round makes `GetTender` show the tender at its own status (OPENED) with winner, 
 cleared; `FinalizeEvaluation` then accepts a re-evaluation, which starts a new round so the old UPHELD complaint no
 longer applies. Everything is deterministic (no timestamps are compared).
 
+Clients must read award state through `GetTender` (the merged view), never from the raw `AWARD` key: after an UPHELD
+decision the raw record still shows the old `AWARD_PROPOSED` status and winner by design. Flags are keyed without the round, so
+a re-evaluation overwrites the previous round's flag with the same code and subject; every flag raised by `FinalizeEvaluation`
+prefixes its detail with `round N:` so the audit trail shows which round raised it.
+
 Limits of key-level policies:
 
 * A key-level policy binds only once the key exists. The transaction that creates a key (`PublishTender` for TENDER and
@@ -137,7 +142,7 @@ Limits of key-level policies:
 * Residual trust boundaries: evaluation inputs (BID, SEAL, bid security from R4, reveals) are written under the chaincode-level
   policy BPPA AND BCC, not the award policy. The transaction timestamp is client-supplied and only bounded by the endorsers'
   clocks (about +-15 minutes in practice; not checked in this chaincode), and under `-tags demotime` that error is worth
-  hundreds of demo days. Bidders are accepted only from BPPAMSP; PE_OFFICIAL is bound to the tender's PEMSP after publication.
+  hundreds of demo days. Bidders are accepted only from BPPAMSP; PE_OFFICIAL is bound to the tender's PEMSP after publication. TOC members (`ApproveOpening`, and the `RevealBid` TOC path) must belong to the tender's PEMSP, BPPAMSP or CAGMSP.
 * R14 now needs the AWARD policy rather than BPPA AND BCC as report section 5.4 lists for oracle facts.
 
 ### Endorsement matrix

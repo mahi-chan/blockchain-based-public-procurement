@@ -203,6 +203,18 @@ func requireRole(ctx ctxI, role, msp string) (*actor, error) {
 	return a, nil
 }
 
+// requireTOCMember: TOC members are the PE's own 3 members plus one BPPA and one CAG member.
+func requireTOCMember(ctx ctxI, t *Tender) (*actor, error) {
+	a, err := requireRole(ctx, RoleTOCMember, "")
+	if err != nil {
+		return nil, err
+	}
+	if a.MSP != t.PEMSP && a.MSP != MSPBPPA && a.MSP != MSPCAG {
+		return nil, fmt.Errorf("caller MSP %q is not a TOC org for tender %s (%s, %s or %s)", a.MSP, t.TenderID, t.PEMSP, MSPBPPA, MSPCAG)
+	}
+	return a, nil
+}
+
 // requireBidder returns the caller's bidderId (role BIDDER with a bidderId attribute).
 func requireBidder(ctx ctxI) (*actor, error) {
 	// bidders are enrolled by BPPA's CA
@@ -236,6 +248,7 @@ func loadTender(stub shim.ChaincodeStubInterface, id string) (*Tender, error) {
 		return nil, err
 	}
 	ownStatus := t.Status
+	t.Cycle = a.Cycle
 	t.OfficialEstimate, t.NonResponsive = a.OfficialEstimate, a.NonResponsive
 	t.WinnerBidderID, t.WinningPrice, t.StandstillEndsAt = a.WinnerBidderID, a.WinningPrice, a.StandstillEndsAt
 	t.AwardedAt, t.ContractedAt, t.PerformanceSecRef = a.AwardedAt, a.ContractedAt, a.PerformanceSecRef
@@ -431,6 +444,12 @@ func listComplaints(stub shim.ChaincodeStubInterface, tid string) ([]Complaint, 
 func raiseFlag(stub shim.ChaincodeStubInterface, tid, code, subject, detail string, ts int64) error {
 	f := Flag{DocType: objFlag, TenderID: tid, Code: code, Subject: subject, Detail: detail, RaisedAt: ts}
 	return putObj(stub, f, objFlag, tid, code, subject)
+}
+
+// raiseRoundFlag raises a flag whose detail names the evaluation round. Flags are keyed without the
+// round, so a re-evaluation overwrites the previous round's flag; the detail keeps the round visible.
+func raiseRoundFlag(stub shim.ChaincodeStubInterface, cycle int, tid, code, subject, detail string, ts int64) error {
+	return raiseFlag(stub, tid, code, subject, fmt.Sprintf("round %d: %s", cycle, detail), ts)
 }
 
 // ---------------------------------------------------------------------------
@@ -843,12 +862,12 @@ func (c *ProcureContract) CloseTender(ctx contractapi.TransactionContextInterfac
 // ApproveOpening (R7) records one TOC member's approval to open. Caller: TOC_MEMBER.
 // The k-of-n quorum is recorded here; the actual threshold decryption is off-chain.
 func (c *ProcureContract) ApproveOpening(ctx contractapi.TransactionContextInterface, tenderID string) error {
-	a, err := requireRole(ctx, RoleTOCMember, "")
+	stub := ctx.GetStub()
+	t, err := loadTender(stub, tenderID)
 	if err != nil {
 		return err
 	}
-	stub := ctx.GetStub()
-	t, err := loadTender(stub, tenderID)
+	a, err := requireTOCMember(ctx, t)
 	if err != nil {
 		return err
 	}
@@ -898,6 +917,11 @@ func (c *ProcureContract) RevealBid(ctx contractapi.TransactionContextInterface,
 	t, err := loadTender(stub, tenderID)
 	if err != nil {
 		return "", err
+	}
+	if !isBidder {
+		if _, err := requireTOCMember(ctx, t); err != nil {
+			return "", err
+		}
 	}
 	if err := requireStatus(t, StOpened); err != nil {
 		return "", err
@@ -993,7 +1017,7 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 			if err := saveBid(stub, b); err != nil {
 				return err
 			}
-			if err := raiseFlag(stub, tenderID, FlagNotRevealed, b.BidderID, "bid not revealed within the reveal window", ts); err != nil {
+			if err := raiseRoundFlag(stub, award.Cycle, tenderID, FlagNotRevealed, b.BidderID, "bid not revealed within the reveal window", ts); err != nil {
 				return err
 			}
 		}
@@ -1010,7 +1034,7 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 			return err
 		}
 		if debarredAt(bd, ts) {
-			if err := raiseFlag(stub, tenderID, FlagDebarredExcluded, b.BidderID, "bidder debarred at evaluation time", ts); err != nil {
+			if err := raiseRoundFlag(stub, award.Cycle, tenderID, FlagDebarredExcluded, b.BidderID, "bidder debarred at evaluation time", ts); err != nil {
 				return err
 			}
 			continue
@@ -1019,7 +1043,7 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 	}
 	if len(cands) == 0 {
 		award.Status = StFailed
-		if err := raiseFlag(stub, tenderID, FlagNoResponsiveBid, tenderID, "no responsive bid", ts); err != nil {
+		if err := raiseRoundFlag(stub, award.Cycle, tenderID, FlagNoResponsiveBid, tenderID, "no responsive bid", ts); err != nil {
 			return err
 		}
 		if err := saveAward(stub, award); err != nil {
@@ -1044,17 +1068,17 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 	award.WinnerBidderID, award.WinningPrice, award.Status = win.BidderID, win.Price, StEvaluated
 	// integer-only percentage checks (prices and estimate are bounded by MaxAmount)
 	if win.Price*100 < officialEstimate*(100-AbnormallyLowPct) {
-		if err := raiseFlag(stub, tenderID, FlagAbnormallyLow, win.BidderID, fmt.Sprintf("price %d is below %d%% of estimate %d", win.Price, 100-AbnormallyLowPct, officialEstimate), ts); err != nil {
+		if err := raiseRoundFlag(stub, award.Cycle, tenderID, FlagAbnormallyLow, win.BidderID, fmt.Sprintf("price %d is below %d%% of estimate %d", win.Price, 100-AbnormallyLowPct, officialEstimate), ts); err != nil {
 			return err
 		}
 	}
 	if win.Price*100 > officialEstimate*(100+AboveEstimatePct) {
-		if err := raiseFlag(stub, tenderID, FlagAboveEstimate, win.BidderID, fmt.Sprintf("price %d is above %d%% of estimate %d", win.Price, 100+AboveEstimatePct, officialEstimate), ts); err != nil {
+		if err := raiseRoundFlag(stub, award.Cycle, tenderID, FlagAboveEstimate, win.BidderID, fmt.Sprintf("price %d is above %d%% of estimate %d", win.Price, 100+AboveEstimatePct, officialEstimate), ts); err != nil {
 			return err
 		}
 	}
 	if len(cands) >= PriceClusterMinCandidates && (maxP-minP)*100 < minP*PriceClusterPct {
-		if err := raiseFlag(stub, tenderID, FlagPriceCluster, tenderID, fmt.Sprintf("%d candidate prices within %d%% (min %d, max %d)", len(cands), PriceClusterPct, minP, maxP), ts); err != nil {
+		if err := raiseRoundFlag(stub, award.Cycle, tenderID, FlagPriceCluster, tenderID, fmt.Sprintf("%d candidate prices within %d%% (min %d, max %d)", len(cands), PriceClusterPct, minP, maxP), ts); err != nil {
 			return err
 		}
 	}
@@ -1134,11 +1158,7 @@ func (c *ProcureContract) FileComplaint(ctx contractapi.TransactionContextInterf
 	} else if found {
 		return fmt.Errorf("complaint %s already exists", complaintID)
 	}
-	award, err := loadAward(stub, tenderID)
-	if err != nil {
-		return err
-	}
-	cycle := award.Cycle
+	cycle := t.Cycle
 	cp := Complaint{DocType: objComplaint, TenderID: tenderID, ComplaintID: complaintID, BidderID: a.BidderID, GroundsHash: groundsHash, Status: CpOpen, FiledAt: ts, Cycle: cycle}
 	if err := putObj(stub, cp, objComplaint, tenderID, complaintID); err != nil {
 		return err

@@ -300,6 +300,71 @@ func TestBidderRoleOnlyFromBPPA(t *testing.T) {
 	e.ok(e.cc.SubmitBid(e.bidder(t0+day, "B1"), "T1", c, "cid"))
 }
 
+func TestRevertedAwardRejectsLaterStages(t *testing.T) {
+	e := newEnv(t)
+	e.toEvaluated("T1", []int64{900000, 950000})
+	evalT := openingOf() + 2
+	e.ok(e.cc.ApproveAward(e.hope(evalT), "T1"))
+	// C1 sorts before C2; C2 is upheld, so the still OPEN C1 must end MOOT with no open complaint left
+	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B1"), "T1", "C1", hx("g")))
+	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B2"), "T1", "C2", hx("g")))
+	e.ok(e.cc.ResolveComplaint(e.panel(evalT+2), "T1", "C2", DecisionUpheld, hx("d")))
+	cs, err := e.cc.ListComplaints(e.anyone(t0), "T1")
+	e.okQ(err)
+	if len(cs) != 2 || cs[0].Status != CpMoot || cs[1].Status != CpUpheld {
+		t.Fatalf("%+v", cs)
+	}
+	if tn := e.tender("T1"); tn.Status != StOpened || tn.OpenComplaints != 0 {
+		t.Fatalf("%+v", tn)
+	}
+	late := evalT + 100*StandstillPeriod
+	e.fail(e.cc.RecordPerformanceSecurity(e.bank(evalT+3), "T1", "PS", 1), "AWARDED")
+	e.fail(e.cc.FlagAwardLapsed(e.anyone(late), "T1"), "AWARDED")
+	e.fail(e.cc.ApproveMilestone(e.ctx(late, RoleEngineer, peMSP, "eng1", ""), "T1", 1, hx("ev")), "CONTRACTED")
+}
+
+func TestTOCMembersMustBelongToPEBPPAOrCAG(t *testing.T) {
+	e := newEnv(t)
+	e.register("B1")
+	e.publish("T1", 1)
+	e.bid("T1", "B1", 900000)
+	e.secure("T1", "B1")
+	e.close("T1")
+	foreign := e.ctx(openingOf(), RoleTOCMember, "OtherOrgMSP", "tocx", "")
+	e.fail(e.cc.ApproveOpening(foreign, "T1"), "MSP")
+	e.ok(e.cc.ApproveOpening(e.ctx(openingOf(), RoleTOCMember, peMSP, "toc-pe", ""), "T1"))
+	e.ok(e.cc.ApproveOpening(e.ctx(openingOf(), RoleTOCMember, MSPCAG, "toc-cag", ""), "T1"))
+	e.ok(e.cc.ApproveOpening(e.toc(openingOf(), 3), "T1"))
+	salt := e.salts["T1B1"]
+	price := e.prices["T1B1"]
+	_, err := e.cc.RevealBid(e.ctx(openingOf()+1, RoleTOCMember, "OtherOrgMSP", "tocx", ""), "T1", "B1", price, salt)
+	e.fail(err, "MSP")
+	// a foreign-MSP BIDDER cannot reveal its own bid, a TOC member of the PE can
+	_, err = e.cc.RevealBid(e.ctx(openingOf()+1, RoleBidder, "BidderMSP", "id-B1", "B1"), "T1", "B1", price, salt)
+	e.fail(err, "only the bidder")
+	_, err = e.cc.RevealBid(e.ctx(openingOf()+1, RoleTOCMember, peMSP, "toc-pe", ""), "T1", "B1", price, salt)
+	e.okQ(err)
+}
+
+func TestFlagDetailNamesEvaluationRound(t *testing.T) {
+	e := newEnv(t)
+	e.toEvaluated("T1", []int64{100000, 950000}) // 100000 is abnormally low against the 1,000,000 estimate
+	fl, err := e.cc.ListFlags(e.anyone(t0), "T1")
+	e.okQ(err)
+	found := false
+	for _, f := range fl {
+		if f.Code == FlagAbnormallyLow {
+			found = true
+			if !strings.HasPrefix(f.Detail, "round 1: ") {
+				t.Fatalf("detail %q", f.Detail)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no ABNORMALLY_LOW flag")
+	}
+}
+
 func TestMissingAwardKeyIsAnError(t *testing.T) {
 	e := newEnv(t)
 	e.publish("T1", 1)
