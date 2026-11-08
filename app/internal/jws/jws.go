@@ -9,6 +9,7 @@
 package jws
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -126,6 +127,9 @@ type Verifier struct {
 	Kid         string           // the only accepted kid
 	MaxLifetime time.Duration    // largest exp-iat; zero means DefaultMaxLifetime
 	Now         func() time.Time // nil means time.Now
+	// Archive is for auditing a stored attestation long after it expired: the signature, header,
+	// claims and window length are still checked, but not that the token is unexpired or not issued in the future.
+	Archive bool
 
 	mu   sync.Mutex
 	seen map[string]int64 // jti -> exp
@@ -167,6 +171,9 @@ func (v *Verifier) Verify(token string, out any) error {
 	if err := json.Unmarshal(rawHdr, &hdr); err != nil {
 		return errors.New("jws: bad header")
 	}
+	if hasDuplicateKey(rawHdr) {
+		return errors.New("jws: duplicate header member")
+	}
 	for k := range hdr {
 		if !allowedHeader[k] {
 			return fmt.Errorf("jws: unsupported header %q", k)
@@ -189,15 +196,39 @@ func (v *Verifier) Verify(token string, out any) error {
 	if err := v.checkWindow(c); err != nil {
 		return err
 	}
-	if err := v.remember(c); err != nil {
-		return err
-	}
 	if out != nil {
 		if err := json.Unmarshal(rawPl, out); err != nil {
 			return errors.New("jws: payload does not match the expected claims")
 		}
 	}
-	return nil
+	// Last, so that a token that fails any other check never uses up its jti.
+	return v.remember(c)
+}
+
+// hasDuplicateKey reports whether the top-level JSON object repeats a member name
+// (encoding/json would silently keep the last one).
+func hasDuplicateKey(raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return false
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		k, _ := kt.(string)
+		if seen[k] {
+			return true
+		}
+		seen[k] = true
+		var skip json.RawMessage
+		if dec.Decode(&skip) != nil {
+			return false
+		}
+	}
+	return false
 }
 
 func (v *Verifier) now() time.Time {
@@ -220,6 +251,9 @@ func (v *Verifier) checkWindow(c Claims) error {
 	}
 	if c.Exp <= c.Iat || time.Duration(c.Exp-c.Iat)*time.Second > max {
 		return errors.New("jws: validity window is empty or longer than allowed")
+	}
+	if v.Archive {
+		return nil
 	}
 	now := v.now().Unix()
 	if c.Iat > now+int64(clockSkew/time.Second) {

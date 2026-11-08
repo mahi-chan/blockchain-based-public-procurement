@@ -5,8 +5,8 @@
 //	pcbd-oracle ibas   iBAS++ payment oracle: reacts to PaymentRequested events and records
 //	                   the payment (R16) as finance/ibas1
 //
-// Both listen on 127.0.0.1 only, over TLS with a certificate generated for each
-// run. The chaincode does not verify the JWS; the simulator demonstrates the
+// Both listen on 127.0.0.1 only, over mutual TLS: a certificate generated for each run on the
+// server side, and a client certificate from --client-ca whose identity is pinned by --allow-client. The chaincode does not verify the JWS; the simulator demonstrates the
 // attestation format, the pinned key and replay protection.
 package main
 
@@ -29,8 +29,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"pcbd/internal/fabric"
 	"pcbd/internal/sealed"
@@ -38,8 +40,8 @@ import (
 
 // ledger is the part of fabric.Session the oracles use (faked in tests).
 type ledger interface {
-	Submit(fn string, args ...string) ([]byte, error)
-	SubmitWithOrgs(orgs []string, fn string, args ...string) ([]byte, error)
+	SubmitContext(ctx context.Context, fn string, args ...string) ([]byte, error)
+	SubmitWithOrgsContext(ctx context.Context, orgs []string, fn string, args ...string) ([]byte, error)
 	Evaluate(fn string, args ...string) ([]byte, error)
 	Close()
 }
@@ -109,19 +111,23 @@ func main() {
 
 const usageText = `Usage: pcbd-oracle <bank|ibas> [flags]
 
-  bank  --listen 127.0.0.1:8091 --network ./network --as bb/bank1 --state-dir .pcbd-oracle
+  bank  --client-ca FILE --allow-client CN[,CN...]
+        --listen 127.0.0.1:8091 --network ./network --as bb/bank1 --state-dir .pcbd-oracle
         [--log FILE] [--perf-endorsers lged,bppa,cag]
         POST /guarantees           {"tenderID","bidderID","amount","validUntil"}  -> RecordBidSecurity
         POST /performance-securities {"tenderID","amount"}                        -> RecordPerformanceSecurity
         GET  /healthz
-  ibas  --listen 127.0.0.1:8092 --network ./network --as finance/ibas1 --state-dir .pcbd-oracle
+  ibas  --client-ca FILE --allow-client CN[,CN...]
+        --listen 127.0.0.1:8092 --network ./network --as finance/ibas1 --state-dir .pcbd-oracle
         [--delay 0s] [--start-block 0]
         records a payment (RecordPayment) for each PaymentRequested event whose milestone is still APPROVED
         GET  /healthz
 
-Both bind to a loopback address only and serve HTTPS with a certificate generated for each run
-(<state-dir>/<name>-tls.crt; its key is never written to disk). The oracle's ES256 signing key is
-<state-dir>/bank-es256.key.pem (0600 in a 0700 directory); the public key is <state-dir>/bank-es256.pub.pem.
+Both bind to a loopback address only and serve HTTPS with mutual TLS: the server certificate is generated
+for each run (<state-dir>/<name>-tls.crt; its key is never written to disk); a client must present a
+certificate signed by --client-ca (required) whose CN or SAN is listed in --allow-client (required), others get
+403. Each oracle's ES256 signing key is <state-dir>/<name>-es256.key.pem (0600 in a 0700 directory), the public
+key <state-dir>/<name>-es256.pub.pem; every issued JWS is kept in <state-dir>/attestations/ (0600).
 `
 
 func run(ctx context.Context, args []string, d deps) int {
@@ -160,7 +166,7 @@ type usageError string
 func (e usageError) Error() string { return string(e) }
 
 type commonFlags struct {
-	listen, network, as, stateDir string
+	listen, network, as, stateDir, clientCA, allowClient string
 }
 
 func newFlags(name string, d deps, defListen, defAs string) (*flag.FlagSet, *commonFlags) {
@@ -175,6 +181,8 @@ func newFlags(name string, d deps, defListen, defAs string) (*flag.FlagSet, *com
 	fs.StringVar(&c.network, "network", net, "")
 	fs.StringVar(&c.as, "as", defAs, "")
 	fs.StringVar(&c.stateDir, "state-dir", ".pcbd-oracle", "")
+	fs.StringVar(&c.clientCA, "client-ca", "", "")
+	fs.StringVar(&c.allowClient, "allow-client", "", "")
 	return fs, c
 }
 
@@ -186,6 +194,83 @@ func parse(fs *flag.FlagSet, args []string) error {
 		return usageError(fmt.Sprintf("%s: unexpected argument %q", fs.Name(), fs.Arg(0)))
 	}
 	return nil
+}
+
+// validID is the chaincode's validID rule (chaincode/contract.go): 1-128 bytes of valid UTF-8, no '|',
+// no control characters.
+func validID(s string) bool {
+	if s == "" || len(s) > 128 || !utf8.ValidString(s) || strings.Contains(s, "|") {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x10FFFF {
+			return false
+		}
+	}
+	return true
+}
+
+// clientAuth is the mutual TLS policy: the CA that signs client certificates and the identities allowed.
+type clientAuth struct {
+	pool    *x509.CertPool
+	allowed map[string]bool
+}
+
+func loadClientAuth(caFile, allow string) (*clientAuth, error) {
+	if caFile == "" {
+		return nil, usageError("--client-ca is required (the CA that signs the callers' client certificates)")
+	}
+	ids := splitList(allow)
+	if len(ids) == 0 {
+		return nil, usageError("--allow-client is required (comma separated CN or SAN of the allowed callers)")
+	}
+	pemData, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read --client-ca: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemData) {
+		return nil, fmt.Errorf("--client-ca %s holds no certificate", caFile)
+	}
+	a := &clientAuth{pool: pool, allowed: map[string]bool{}}
+	for _, id := range ids {
+		a.allowed[id] = true
+	}
+	return a, nil
+}
+
+// permits reports whether the verified client certificate has an allowed CN or SAN.
+func (a *clientAuth) permits(cert *x509.Certificate) bool {
+	if a.allowed[cert.Subject.CommonName] {
+		return true
+	}
+	for _, n := range cert.DNSNames {
+		if a.allowed[n] {
+			return true
+		}
+	}
+	for _, n := range cert.EmailAddresses {
+		if a.allowed[n] {
+			return true
+		}
+	}
+	for _, u := range cert.URIs {
+		if a.allowed[u.String()] {
+			return true
+		}
+	}
+	return false
+}
+
+// middleware answers 403 unless the (already chain-verified) client certificate is pinned.
+func (a *clientAuth) middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || !a.permits(r.TLS.PeerCertificates[0]) {
+			writeErr(w, http.StatusForbidden, "client identity not allowed")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // listenLoopback listens on addr after checking that its host is a loopback IP.
@@ -234,7 +319,7 @@ func selfSigned(now time.Time) (tls.Certificate, []byte, error) {
 
 // serveTLS serves handler on ln over HTTPS until ctx ends, then shuts down gracefully.
 // The certificate (public part only) is written to <stateDir>/<name>-tls.crt.
-func serveTLS(ctx context.Context, d deps, ln net.Listener, handler http.Handler, stateDir, name string) error {
+func serveTLS(ctx context.Context, d deps, ln net.Listener, handler http.Handler, stateDir, name string, auth *clientAuth) error {
 	cert, certPEM, err := selfSigned(d.now())
 	if err != nil {
 		return err
@@ -243,11 +328,12 @@ func serveTLS(ctx context.Context, d deps, ln net.Listener, handler http.Handler
 		return err
 	}
 	srv := &http.Server{
-		Handler:           handler,
-		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
+		Handler: auth.middleware(handler),
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12,
+			ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: auth.pool},
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      3 * time.Minute, // a submit waits for endorsement, ordering and commit
+		WriteTimeout:      writeTimeout, // a submit waits for endorsement, ordering and commit
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    8 << 10,
 	}
@@ -259,7 +345,7 @@ func serveTLS(ctx context.Context, d deps, ln net.Listener, handler http.Handler
 		return err
 	case <-ctx.Done():
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	sctx, cancel := context.WithTimeout(context.Background(), writeTimeout+10*time.Second) // in-flight requests finish or time out first
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
 		return err
@@ -267,6 +353,10 @@ func serveTLS(ctx context.Context, d deps, ln net.Listener, handler http.Handler
 	fmt.Fprintf(d.stdout, "%s oracle: stopped\n", name)
 	return nil
 }
+
+// writeTimeout bounds one request; the Fabric submit timeouts (endorse 30 s, submit 15 s, commit 60 s by
+// default) are cut short by the request context, and shutdown waits at least this long.
+const writeTimeout = 60 * time.Second
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")

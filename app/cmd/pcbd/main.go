@@ -100,6 +100,10 @@ Commands:
   verify-bid --tender T --commitment C
                            check a commitment against the sealed Merkle root
   flags <tender>           list transparency flags raised on a tender
+  verify-attestation --kind guarantee|performance|payment --tender T [--bidder B | --milestone N] [--amount A] --jws FILE --pub FILE
+                           audit an oracle JWS: ES256 signature under the pinned public key (bank-es256.pub.pem or
+                           ibas-es256.pub.pem), claims equal the on-chain record, and <serial>.<sha256 of the JWS> equals the
+                           on-chain reference (securityRef, performanceSecurityRef or paymentRef); expiry is not checked
   coi --tender T --relations FILE --committee FILE
                            conflict-of-interest check: prints "CONFLICT <official> <relation> <bidderID>" for each
                            committee member related to a bidder (exit 1), else "no conflicts"; refused while PUBLISHED
@@ -173,7 +177,7 @@ func run(args []string, stdout, stderr io.Writer, d deps) int {
 	}
 	switch cmd {
 	case "invoke", "query", "commit-estimate", "commit-bid", "reveal", "finalize-evaluation", "verify-bid", "flags",
-		"opening", "tender", "bid", "coi":
+		"opening", "tender", "bid", "coi", "verify-attestation":
 	default:
 		fmt.Fprintf(stderr, "pcbd: unknown command %q\n\n%s", cmd, usageText)
 		return 2
@@ -208,6 +212,8 @@ func run(args []string, stdout, stderr io.Writer, d deps) int {
 		err = c.bid(cargs)
 	case "coi":
 		err = c.coi(cargs)
+	case "verify-attestation":
+		err = c.verifyAttestation(cargs)
 	}
 	return c.finish(err)
 }

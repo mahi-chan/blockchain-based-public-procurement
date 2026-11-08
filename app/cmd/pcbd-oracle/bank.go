@@ -6,9 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -17,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"sync"
 	"time"
@@ -27,24 +24,8 @@ import (
 )
 
 const (
-	bankIssuer     = "BankOracleMSP"
-	bankKid        = "bank-es256-1"
-	attestLifetime = 600 // exp = iat + 600 (report 8.2: signed, expiring attestations)
-	maxAmount      = int64(1_000_000_000_000_000)
-	keyFile        = "bank-es256.key.pem"
-	pubFile        = "bank-es256.pub.pem"
+	maxAmount = int64(1_000_000_000_000_000)
 )
-
-var idRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
-// attestation is the JWS payload. It names no person: only tender, bidder IDs and amounts.
-type attestation struct {
-	jws.Claims
-	TenderID   string `json:"tenderID"`
-	BidderID   string `json:"bidderID,omitempty"`
-	Amount     int64  `json:"amount"`
-	ValidUntil int64  `json:"validUntil,omitempty"`
-}
 
 // logEntry is one line of the attestation log (JSON Lines).
 type logEntry struct {
@@ -64,6 +45,7 @@ type bank struct {
 	l             ledger
 	key           *ecdsa.PrivateKey
 	logPath       string
+	attDir        string // one 0600 file per issued JWS, kept for later verification (pcbd verify-attestation)
 	perfEndorsers []string
 	now           func() time.Time
 
@@ -77,8 +59,8 @@ func performanceKey(tender string) string       { return "P|" + tender }
 
 // newBank loads the attestation log so that references stay unique and duplicates stay
 // refused across restarts.
-func newBank(l ledger, key *ecdsa.PrivateKey, logPath string, perfEndorsers []string, now func() time.Time) (*bank, error) {
-	b := &bank{l: l, key: key, logPath: logPath, perfEndorsers: perfEndorsers, now: now, issued: map[string]bool{}}
+func newBank(l ledger, key *ecdsa.PrivateKey, logPath, attDir string, perfEndorsers []string, now func() time.Time) (*bank, error) {
+	b := &bank{l: l, key: key, logPath: logPath, attDir: attDir, perfEndorsers: perfEndorsers, now: now, issued: map[string]bool{}}
 	f, err := os.Open(logPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return b, nil
@@ -127,8 +109,8 @@ func (b *bank) guarantee(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case !idRe.MatchString(req.TenderID) || !idRe.MatchString(req.BidderID):
-		writeErr(w, http.StatusBadRequest, "tenderID and bidderID must be 1-64 characters of A-Z a-z 0-9 . _ -")
+	case !validID(req.TenderID) || !validID(req.BidderID):
+		writeErr(w, http.StatusBadRequest, "tenderID and bidderID must be 1-128 characters, no '|' and no control characters")
 		return
 	case req.Amount <= 0 || req.Amount > maxAmount:
 		writeErr(w, http.StatusBadRequest, "amount must be a positive whole number of BDT")
@@ -137,13 +119,14 @@ func (b *bank) guarantee(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validUntil must be a unix time")
 		return
 	}
-	b.issue(w, "guarantee", "BG", guaranteeKey(req.TenderID, req.BidderID), attestation{
+	b.issue(w, r, "guarantee", "BG", guaranteeKey(req.TenderID, req.BidderID), jws.Attestation{
 		TenderID: req.TenderID, BidderID: req.BidderID, Amount: req.Amount, ValidUntil: req.ValidUntil,
-	}, func(chainRef string) error {
-		_, err := b.l.Submit("RecordBidSecurity", req.TenderID, req.BidderID, chainRef,
-			strconv.FormatInt(req.Amount, 10), strconv.FormatInt(req.ValidUntil, 10))
-		return err
-	})
+	}, func() (string, error) { return b.ledgerRef("GetBid", "securityRef", req.TenderID, req.BidderID) },
+		func(ctx context.Context, chainRef string) error {
+			_, err := b.l.SubmitContext(ctx, "RecordBidSecurity", req.TenderID, req.BidderID, chainRef,
+				strconv.FormatInt(req.Amount, 10), strconv.FormatInt(req.ValidUntil, 10))
+			return err
+		})
 }
 
 func (b *bank) performance(w http.ResponseWriter, r *http.Request) {
@@ -155,34 +138,62 @@ func (b *bank) performance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case !idRe.MatchString(req.TenderID):
-		writeErr(w, http.StatusBadRequest, "tenderID must be 1-64 characters of A-Z a-z 0-9 . _ -")
+	case !validID(req.TenderID):
+		writeErr(w, http.StatusBadRequest, "tenderID must be 1-128 characters, no '|' and no control characters")
 		return
 	case req.Amount <= 0 || req.Amount > maxAmount:
 		writeErr(w, http.StatusBadRequest, "amount must be a positive whole number of BDT")
 		return
 	}
-	b.issue(w, "performance", "PS", performanceKey(req.TenderID), attestation{TenderID: req.TenderID, Amount: req.Amount},
-		func(chainRef string) error {
+	b.issue(w, r, "performance", "PS", performanceKey(req.TenderID), jws.Attestation{TenderID: req.TenderID, Amount: req.Amount},
+		func() (string, error) { return b.ledgerRef("GetTender", "performanceSecurityRef", req.TenderID) },
+		func(ctx context.Context, chainRef string) error {
 			args := []string{req.TenderID, chainRef, strconv.FormatInt(req.Amount, 10)}
 			var err error
 			if len(b.perfEndorsers) > 0 { // R14 writes the AWARD key: PE and BPPA and (CAG or ACC) must endorse
-				_, err = b.l.SubmitWithOrgs(b.perfEndorsers, "RecordPerformanceSecurity", args...)
+				_, err = b.l.SubmitWithOrgsContext(ctx, b.perfEndorsers, "RecordPerformanceSecurity", args...)
 			} else {
-				_, err = b.l.Submit("RecordPerformanceSecurity", args...)
+				_, err = b.l.SubmitContext(ctx, "RecordPerformanceSecurity", args...)
 			}
 			return err
 		})
 }
 
-// issue signs the attestation, submits it and, only when the transaction committed,
-// remembers and logs it. A second request for the same key is refused with 409.
+// ledgerRef reads one string field of a query result; "" means nothing recorded yet.
+func (b *bank) ledgerRef(fn, field string, args ...string) (string, error) {
+	res, err := b.l.Evaluate(fn, args...)
+	if err != nil {
+		return "", err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(res, &m); err != nil {
+		return "", fmt.Errorf("unexpected %s response: %w", fn, err)
+	}
+	ref, _ := m[field].(string)
+	return ref, nil
+}
+
+// issue signs the attestation, stores the JWS, submits and, once the transaction is on the ledger,
+// remembers and logs it. A second request for the same key is refused with 409, also when only the
+// ledger (not this process's log) knows the earlier one. If a submit fails ambiguously (timeout, peer
+// down) the ledger is read again: a record carrying our reference counts as success.
 // The on-chain reference is "<serial>.<sha256 of the JWS>": the hash, not the document, goes on chain.
-func (b *bank) issue(w http.ResponseWriter, kind, prefix, key string, att attestation, submit func(chainRef string) error) {
+func (b *bank) issue(w http.ResponseWriter, r *http.Request, kind, prefix, key string, att jws.Attestation,
+	recorded func() (string, error), submit func(ctx context.Context, chainRef string) error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.issued[key] {
 		writeErr(w, http.StatusConflict, "an attestation for this "+kind+" was already issued")
+		return
+	}
+	existing, err := recorded()
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "cannot read the ledger: "+err.Error())
+		return
+	}
+	if existing != "" {
+		b.issued[key] = true
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "the ledger already holds a " + kind + " attestation", "existing": existing})
 		return
 	}
 	jti, err := jws.NewJti()
@@ -193,25 +204,36 @@ func (b *bank) issue(w http.ResponseWriter, kind, prefix, key string, att attest
 	seq := b.seq + 1
 	ref := fmt.Sprintf("%s-%d", prefix, seq)
 	iat := b.now().Unix()
-	att.Claims = jws.Claims{Iss: bankIssuer, Sub: ref, Iat: iat, Exp: iat + attestLifetime, Jti: jti}
-	token, err := jws.Sign(b.key, bankKid, att)
+	att.Claims = jws.Claims{Iss: jws.BankIssuer, Sub: ref, Iat: iat, Exp: iat + jws.Lifetime, Jti: jti}
+	token, err := jws.Sign(b.key, jws.BankKid, att)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "cannot sign the attestation")
 		return
 	}
-	sum := sha256.Sum256([]byte(token))
-	chainRef := ref + "." + hex.EncodeToString(sum[:])
-	if err := submit(chainRef); err != nil {
-		writeErr(w, http.StatusBadGateway, "ledger refused: "+err.Error())
+	chainRef := jws.ChainRef(ref, token)
+	file := ref + ".jws"
+	if err := sealed.WritePrivateFile(b.attDir, file, []byte(token), false); err != nil {
+		writeErr(w, http.StatusInternalServerError, "cannot store the attestation: "+err.Error())
 		return
+	}
+	if err := submit(r.Context(), chainRef); err != nil {
+		if got, rerr := recorded(); rerr != nil || got != chainRef {
+			if rerr == nil { // definitely not on the ledger: the stored JWS is an orphan
+				_ = os.Remove(filepath.Join(b.attDir, file))
+			}
+			writeErr(w, http.StatusBadGateway, "ledger refused: "+err.Error())
+			return
+		}
 	}
 	b.seq = seq
 	b.issued[key] = true
 	e := logEntry{Seq: seq, Kind: kind, Ref: ref, ChainRef: chainRef, TenderID: att.TenderID, BidderID: att.BidderID,
 		Amount: att.Amount, ValidUntil: att.ValidUntil, Iat: iat, JWS: token}
 	if err := b.appendLog(e); err != nil {
-		// The ledger already holds the record; say so rather than hide it.
-		fmt.Fprintf(os.Stderr, "bank oracle: WARNING: %s is on the ledger but could not be logged: %v\n", ref, err)
+		// The ledger holds the record and the JWS file exists; the request still fails so that nothing
+		// is reported as success without its log line. A retry gets 409 with the existing reference.
+		writeErr(w, http.StatusInternalServerError, ref+" is on the ledger but the attestation log failed: "+err.Error())
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"ref": ref, "chainRef": chainRef, "jws": token, "txStatus": "VALID"})
 }
@@ -232,9 +254,15 @@ func (b *bank) appendLog(e logEntry) error {
 	return werr
 }
 
-// loadOrCreateKey returns the oracle's ES256 key from <dir>/bank-es256.key.pem (0600 in a 0700
+// keyNames returns the private and public key file names of an oracle ("bank" or "ibas").
+func keyNames(name string) (priv, pub string) {
+	return name + "-es256.key.pem", name + "-es256.pub.pem"
+}
+
+// loadOrCreateKey returns the oracle's ES256 key from <dir>/<name>-es256.key.pem (0600 in a 0700
 // directory), generating it and the public key file on first use. The key is never printed.
-func loadOrCreateKey(dir string) (*ecdsa.PrivateKey, error) {
+func loadOrCreateKey(dir, name string) (*ecdsa.PrivateKey, error) {
+	keyFile, pubFile := keyNames(name)
 	path := filepath.Join(dir, keyFile)
 	data, err := sealed.ReadPrivateFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -249,7 +277,7 @@ func loadOrCreateKey(dir string) (*ecdsa.PrivateKey, error) {
 		if gerr := sealed.WritePrivateFile(dir, keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), false); gerr != nil {
 			return nil, gerr
 		}
-		if gerr := writePub(dir, key); gerr != nil {
+		if gerr := writePub(dir, pubFile, key); gerr != nil {
 			return nil, gerr
 		}
 		return key, nil
@@ -269,10 +297,10 @@ func loadOrCreateKey(dir string) (*ecdsa.PrivateKey, error) {
 	if !ok || key.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("%s is not a P-256 key", path)
 	}
-	return key, writePub(dir, key)
+	return key, writePub(dir, pubFile, key)
 }
 
-func writePub(dir string, key *ecdsa.PrivateKey) error {
+func writePub(dir, pubFile string, key *ecdsa.PrivateKey) error {
 	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	if err != nil {
 		return err
@@ -287,12 +315,16 @@ func runBank(ctx context.Context, args []string, d deps) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
+	auth, err := loadClientAuth(c.clientCA, c.allowClient)
+	if err != nil {
+		return err
+	}
 	ln, err := listenLoopback(c.listen)
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
-	key, err := loadOrCreateKey(c.stateDir)
+	key, err := loadOrCreateKey(c.stateDir, "bank")
 	if err != nil {
 		return err
 	}
@@ -304,9 +336,9 @@ func runBank(ctx context.Context, args []string, d deps) error {
 		return err
 	}
 	defer l.Close()
-	b, err := newBank(l, key, *logPath, splitList(*perf), d.now)
+	b, err := newBank(l, key, *logPath, filepath.Join(c.stateDir, "attestations"), splitList(*perf), d.now)
 	if err != nil {
 		return err
 	}
-	return serveTLS(ctx, d, ln, b.handler(), c.stateDir, "bank")
+	return serveTLS(ctx, d, ln, b.handler(), c.stateDir, "bank", auth)
 }

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"pcbd/internal/jws"
 	"regexp"
 	"strings"
 	"sync"
@@ -44,7 +45,8 @@ func waitListening(t *testing.T, out *lockedBuf) string {
 	return ""
 }
 
-func tlsClient(t *testing.T, certPath string) *http.Client {
+// tlsClient trusts the server certificate at certPath and presents client (nil for none).
+func tlsClient(t *testing.T, certPath string, client *tls.Certificate) *http.Client {
 	t.Helper()
 	pemData, err := os.ReadFile(certPath)
 	if err != nil {
@@ -54,7 +56,11 @@ func tlsClient(t *testing.T, certPath string) *http.Client {
 	if !pool.AppendCertsFromPEM(pemData) {
 		t.Fatal("bad cert")
 	}
-	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	cfg := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	if client != nil {
+		cfg.Certificates = []tls.Certificate{*client}
+	}
+	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true}}
 }
 
 type fakeSource struct {
@@ -106,8 +112,8 @@ func (m *fakeMilestones) Evaluate(fn string, args ...string) ([]byte, error) {
 	return []byte(fmt.Sprintf(`{"status":%q,"evidenceHash":"abc"}`, st)), nil
 }
 
-func (m *fakeMilestones) Submit(fn string, args ...string) ([]byte, error) {
-	res, err := m.fakeLedger.Submit(fn, args...)
+func (m *fakeMilestones) SubmitContext(ctx context.Context, fn string, args ...string) ([]byte, error) {
+	res, err := m.fakeLedger.SubmitContext(ctx, fn, args...)
 	if err == nil && fn == "RecordPayment" {
 		m.mu.Lock()
 		m.status[args[0]+"/"+args[1]] = "PAID"
@@ -126,8 +132,15 @@ func payments(f *fakeLedger) []call {
 	return out
 }
 
-func testIbas(l ledger, src eventSource, log *lockedBuf) *ibas {
-	o := newIbas(l, src, 0, 0, func(f string, a ...any) { fmt.Fprintf(log, f+"\n", a...) })
+func testIbas(t *testing.T, l ledger, src eventSource, log *lockedBuf) *ibas {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "state")
+	key, err := loadOrCreateKey(dir, "ibas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := newIbas(l, src, key, filepath.Join(dir, "attestations"), 0, 0, func(f string, a ...any) { fmt.Fprintf(log, f+"\n", a...) })
+	o.now = func() time.Time { return t0 }
 	o.sleep = func(context.Context, time.Duration) {}
 	return o
 }
@@ -152,7 +165,7 @@ func TestIbasPaysApprovedMilestoneOnce(t *testing.T) {
 		reqEvent("DEMO-A", 1, 8), // duplicate delivery
 	}}}
 	var log lockedBuf
-	runUntil(t, testIbas(m, src, &log), func() bool { return strings.Contains(log.String(), "paid") })
+	runUntil(t, testIbas(t, m, src, &log), func() bool { return strings.Contains(log.String(), "paid") })
 	p := payments(m.fakeLedger)
 	if len(p) != 1 || p[0].args[0] != "DEMO-A" || p[0].args[1] != "1" || !strings.HasPrefix(p[0].args[2], "IBAS-DEMO-A-1.") {
 		t.Fatalf("payments %+v", p)
@@ -172,9 +185,9 @@ func TestIbasReplayAfterRestartDoesNotPayAgain(t *testing.T) {
 	m := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"DEMO-A/1": "APPROVED"}}
 	src := func() *fakeSource { return &fakeSource{streams: [][]event{{reqEvent("DEMO-A", 1, 7)}}} }
 	var log1, log2 lockedBuf
-	runUntil(t, testIbas(m, src(), &log1), func() bool { return strings.Contains(log1.String(), "paid") })
+	runUntil(t, testIbas(t, m, src(), &log1), func() bool { return strings.Contains(log1.String(), "paid") })
 	// a new process replays the same event from block 0: the ledger says PAID, so it only skips
-	runUntil(t, testIbas(m, src(), &log2), func() bool { return strings.Contains(log2.String(), "skip") })
+	runUntil(t, testIbas(t, m, src(), &log2), func() bool { return strings.Contains(log2.String(), "skip") })
 	if n := len(payments(m.fakeLedger)); n != 1 {
 		t.Fatalf("%d payments after restart, want 1", n)
 	}
@@ -183,32 +196,143 @@ func TestIbasReplayAfterRestartDoesNotPayAgain(t *testing.T) {
 	}
 }
 
-func TestIbasSkipsOtherStatusesAndHandlesErrors(t *testing.T) {
-	m := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/1": "PENDING", "A/2": "APPROVED", "A/3": "APPROVED"}}
-	m.errs["RecordPayment"] = errors.New("boom")
+func TestIbasSkipsOtherStatusesAndMalformedEvents(t *testing.T) {
+	m := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/1": "PENDING", "A/3": "APPROVED"}}
 	src := &fakeSource{streams: [][]event{{
 		reqEvent("A", 1, 1), // not APPROVED
-		reqEvent("A", 9, 2), // unknown milestone
 		{Name: "PaymentRequested", Block: 3, Payload: []byte(`junk`)},
-		{Name: "PaymentRequested", Block: 3, Payload: []byte(`{"tenderID":"../x","n":1}`)},
+		{Name: "PaymentRequested", Block: 3, Payload: []byte(`{"tenderID":"a|b","n":1}`)},
 		{Name: "PaymentRequested", Block: 3, Payload: []byte(`{"tenderID":"A","n":0}`)},
-		reqEvent("A", 2, 4), // submit fails
+		reqEvent("A", 3, 4),
 	}}}
 	var log lockedBuf
-	runUntil(t, testIbas(m, src, &log), func() bool { return strings.Contains(log.String(), "failed") })
+	m.errs["RecordPayment"] = errors.New("milestone is PAID, APPROVED required") // lost a race to another payer
+	runUntil(t, testIbas(t, m, src, &log), func() bool { return strings.Contains(log.String(), "no longer") })
 	out := log.String()
-	for _, want := range []string{"skip A milestone 1 (status PENDING", "cannot read milestone 9", "malformed", "payment of A milestone 2 failed: boom"} {
+	for _, want := range []string{"skip A milestone 1 (status PENDING", "malformed", "skip A milestone 3 (no longer APPROVED)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log lacks %q:\n%s", want, out)
 		}
 	}
-	// a race lost to another payer is a skip, not an error
-	m.errs["RecordPayment"] = errors.New("milestone is PAID, APPROVED required")
-	src2 := &fakeSource{streams: [][]event{{reqEvent("A", 3, 5)}}}
-	var log2 lockedBuf
-	runUntil(t, testIbas(m, src2, &log2), func() bool { return strings.Contains(log2.String(), "no longer") })
-	if !strings.Contains(log2.String(), "no longer APPROVED") {
-		t.Fatalf("log %q", log2.String())
+	if strings.Count(out, "malformed") != 3 {
+		t.Errorf("malformed events: %s", out)
+	}
+}
+
+func TestIbasRetriesTransientSubmitFailureAndPaysOnce(t *testing.T) {
+	m := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/1": "APPROVED"}}
+	m.failOnce["RecordPayment"] = errors.New("MVCC_READ_CONFLICT")
+	src := &fakeSource{streams: [][]event{{reqEvent("A", 1, 5)}}}
+	var log lockedBuf
+	o := testIbas(t, m, src, &log)
+	var slept []time.Duration
+	o.sleep = func(_ context.Context, d time.Duration) {
+		if d > 0 {
+			slept = append(slept, d)
+		}
+	}
+	runUntil(t, o, func() bool { return strings.Contains(log.String(), "paid") })
+	var refs []string
+	for _, c := range m.submits() {
+		if c.fn == "RecordPayment" {
+			refs = append(refs, c.args[2])
+		}
+	}
+	if len(refs) != 2 || refs[0] != refs[1] { // one failed attempt, one success, the same reference
+		t.Fatalf("submits %v", refs)
+	}
+	if strings.Count(log.String(), "ibas: paid") != 1 || len(slept) == 0 || slept[0] != backoffBase {
+		t.Fatalf("log %q slept %v", log.String(), slept)
+	}
+	// the milestone was re-read before the second submit
+	reads := 0
+	for _, c := range m.snapshot() {
+		if c.fn == "?GetMilestone" {
+			reads++
+		}
+	}
+	if reads < 2 {
+		t.Fatalf("%d milestone reads", reads)
+	}
+}
+
+func TestIbasRetriesTransientReadFailure(t *testing.T) {
+	m := &flakyReads{fakeMilestones: &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/1": "APPROVED"}}, failures: 2}
+	src := &fakeSource{streams: [][]event{{reqEvent("A", 1, 5)}}}
+	var log lockedBuf
+	runUntil(t, testIbas(t, m, src, &log), func() bool { return strings.Contains(log.String(), "paid") })
+	if strings.Count(log.String(), "ibas: paid") != 1 || len(payments(m.fakeLedger)) != 1 {
+		t.Fatalf("log %q", log.String())
+	}
+}
+
+type flakyReads struct {
+	*fakeMilestones
+	failures int
+}
+
+func (f *flakyReads) Evaluate(fn string, args ...string) ([]byte, error) {
+	if f.failures > 0 {
+		f.failures--
+		return nil, errors.New("peer down")
+	}
+	return f.fakeMilestones.Evaluate(fn, args...)
+}
+
+func TestIbasPersistentFailureRestartsStreamAtThatBlock(t *testing.T) {
+	m := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/1": "APPROVED"}}
+	m.errs["RecordPayment"] = errors.New("orderer unreachable")
+	src := &fakeSource{streams: [][]event{{reqEvent("A", 1, 9)}, {}}}
+	var log lockedBuf
+	o := testIbas(t, m, src, &log)
+	runUntil(t, o, func() bool {
+		src.mu.Lock()
+		defer src.mu.Unlock()
+		return len(src.starts) >= 2
+	})
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	if src.starts[1] != 9 {
+		t.Fatalf("resubscribed from %v, want 9", src.starts)
+	}
+	if n := len(payments(m.fakeLedger)); n != maxAttempts {
+		t.Fatalf("%d attempts, want %d", n, maxAttempts)
+	}
+	if !strings.Contains(log.String(), "giving up on the event of block 9") || !strings.Contains(log.String(), "orderer unreachable") {
+		t.Fatalf("log %q", log.String())
+	}
+}
+
+func TestIbasSignsAdviceAndReferencesItsHash(t *testing.T) {
+	m := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"T/2026-1/2": "APPROVED"}}
+	src := &fakeSource{streams: [][]event{{reqEvent("T/2026-1", 2, 3)}}}
+	var log lockedBuf
+	o := testIbas(t, m, src, &log)
+	runUntil(t, o, func() bool { return strings.Contains(log.String(), "paid") })
+	p := payments(m.fakeLedger)
+	if len(p) != 1 {
+		t.Fatalf("payments %v", p)
+	}
+	ref := p[0].args[2]
+	hash := ref[strings.LastIndex(ref, ".")+1:]
+	data, err := os.ReadFile(filepath.Join(o.attDir, "ibas-"+hash+".jws"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref != jws.ChainRef("IBAS-T/2026-1-2", string(data)) {
+		t.Fatalf("ref %s does not hash the stored JWS", ref)
+	}
+	v := &jws.Verifier{Pub: &o.key.PublicKey, Kid: jws.IBASKid, Now: func() time.Time { return t0 }}
+	var att jws.Attestation
+	if err := v.Verify(string(data), &att); err != nil {
+		t.Fatal(err)
+	}
+	if att.Iss != "FinanceMSP" || att.TenderID != "T/2026-1" || att.N != 2 || att.EvidenceHash != "abc" || att.Exp != att.Iat+600 {
+		t.Fatalf("claims %+v", att)
+	}
+	st, _ := os.Stat(filepath.Join(o.attDir, "ibas-"+hash+".jws"))
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", st.Mode().Perm())
 	}
 }
 
@@ -216,7 +340,7 @@ func TestIbasResubscribesFromLastBlock(t *testing.T) {
 	m := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/1": "APPROVED"}}
 	src := &fakeSource{errOnce: errors.New("peer down"), streams: [][]event{{reqEvent("A", 1, 12)}}}
 	var log lockedBuf
-	runUntil(t, testIbas(m, src, &log), func() bool {
+	runUntil(t, testIbas(t, m, src, &log), func() bool {
 		src.mu.Lock()
 		defer src.mu.Unlock()
 		return len(src.starts) >= 3
@@ -235,7 +359,7 @@ func TestIbasDelayAndCancelDuringDelay(t *testing.T) {
 	m := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/1": "APPROVED"}}
 	src := &fakeSource{streams: [][]event{{reqEvent("A", 1, 1)}}}
 	var log lockedBuf
-	o := testIbas(m, src, &log)
+	o := testIbas(t, m, src, &log)
 	o.delay = 3 * time.Second
 	var got time.Duration
 	o.sleep = func(_ context.Context, d time.Duration) {
@@ -260,7 +384,7 @@ func TestIbasDelayAndCancelDuringDelay(t *testing.T) {
 	// cancelled while waiting out the delay: no payment
 	m2 := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/1": "APPROVED"}}
 	ctx2, cancel2 := context.WithCancel(context.Background())
-	o2 := testIbas(m2, &fakeSource{}, &log)
+	o2 := testIbas(t, m2, &fakeSource{}, &log)
 	o2.sleep = func(context.Context, time.Duration) { cancel2() }
 	o2.handle(ctx2, reqEvent("A", 1, 1))
 	if len(payments(m2.fakeLedger)) != 0 {
@@ -268,18 +392,12 @@ func TestIbasDelayAndCancelDuringDelay(t *testing.T) {
 	}
 }
 
-func TestPaymentRefHashesAdvice(t *testing.T) {
-	a, b := paymentRef("T", 1, "e1"), paymentRef("T", 1, "e2")
-	if a == b || !regexp.MustCompile(`^IBAS-T-1\.[0-9a-f]{64}$`).MatchString(a) || a != paymentRef("T", 1, "e1") {
-		t.Fatalf("%s %s", a, b)
-	}
-}
-
-func TestRunIbasServesHealthzAndStops(t *testing.T) {
+func TestRunIbasServesHealthzOverMutualTLSAndStops(t *testing.T) {
 	m := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"DEMO-A/1": "APPROVED"}}
 	src := &fakeSource{streams: [][]event{{reqEvent("DEMO-A", 1, 2)}}}
 	var out lockedBuf
 	state := filepath.Join(t.TempDir(), "s")
+	ca := newCA(t, "test client ca")
 	d := deps{getenv: func(k string) string {
 		if k == "PCBD_NETWORK" {
 			return "/net"
@@ -294,9 +412,12 @@ func TestRunIbasServesHealthzAndStops(t *testing.T) {
 		}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int)
-	go func() { done <- run(ctx, []string{"ibas", "--listen", "127.0.0.1:0", "--state-dir", state}, d) }()
+	go func() {
+		done <- run(ctx, []string{"ibas", "--listen", "127.0.0.1:0", "--state-dir", state, "--client-ca", ca.file(t), "--allow-client", "pcbd-demo-client"}, d)
+	}()
 	addr := waitListening(t, &out)
-	client := tlsClient(t, filepath.Join(state, "ibas-tls.crt"))
+	cc := ca.client(t, "pcbd-demo-client")
+	client := tlsClient(t, filepath.Join(state, "ibas-tls.crt"), &cc)
 	var body string
 	for i := 0; i < 300; i++ {
 		resp, err := client.Get("https://" + addr + "/healthz")

@@ -1,13 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,28 +26,49 @@ type call struct {
 }
 
 type fakeLedger struct {
-	mu      sync.Mutex
-	calls   []call
-	results map[string]string
-	errs    map[string]error
-	closed  bool
+	mu          sync.Mutex
+	calls       []call
+	results     map[string]string
+	errs        map[string]error
+	failOnce    map[string]error               // returned once, then cleared
+	onSubmitErr func(fn string, args []string) // called when a submit returns an error (models an ambiguous failure)
+	closed      bool
 }
 
 func newFake() *fakeLedger {
-	return &fakeLedger{results: map[string]string{}, errs: map[string]error{}}
+	return &fakeLedger{results: map[string]string{"?GetBid": `{"securityRef":""}`, "?GetTender": `{"performanceSecurityRef":""}`},
+		errs: map[string]error{}, failOnce: map[string]error{}}
 }
 
 func (f *fakeLedger) rec(orgs []string, fn string, args []string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, call{orgs, fn, args})
+	if e := f.failOnce[fn]; e != nil {
+		delete(f.failOnce, fn)
+		if f.onSubmitErr != nil {
+			f.onSubmitErr(fn, args)
+		}
+		return nil, e
+	}
 	if e := f.errs[fn]; e != nil {
+		if f.onSubmitErr != nil && !strings.HasPrefix(fn, "?") {
+			f.onSubmitErr(fn, args)
+		}
 		return nil, e
 	}
 	return []byte(f.results[fn]), nil
 }
-func (f *fakeLedger) Submit(fn string, args ...string) ([]byte, error) { return f.rec(nil, fn, args) }
-func (f *fakeLedger) SubmitWithOrgs(orgs []string, fn string, args ...string) ([]byte, error) {
+func (f *fakeLedger) SubmitContext(ctx context.Context, fn string, args ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return f.rec(nil, fn, args)
+}
+func (f *fakeLedger) SubmitWithOrgsContext(ctx context.Context, orgs []string, fn string, args ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return f.rec(orgs, fn, args)
 }
 func (f *fakeLedger) Evaluate(fn string, args ...string) ([]byte, error) {
@@ -61,17 +81,28 @@ func (f *fakeLedger) snapshot() []call {
 	return append([]call(nil), f.calls...)
 }
 
+// submits returns the transactions (not the queries) in order.
+func (f *fakeLedger) submits() []call {
+	var out []call
+	for _, c := range f.snapshot() {
+		if !strings.HasPrefix(c.fn, "?") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 var t0 = time.Unix(1_800_000_000, 0)
 
 func testBank(t *testing.T, l ledger, endorsers ...string) (*bank, *httptest.Server, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "state")
-	key, err := loadOrCreateKey(dir)
+	key, err := loadOrCreateKey(dir, "bank")
 	if err != nil {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "attestations.jsonl")
-	b, err := newBank(l, key, logPath, endorsers, func() time.Time { return t0 })
+	b, err := newBank(l, key, logPath, filepath.Join(dir, "attestations"), endorsers, func() time.Time { return t0 })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +132,7 @@ func TestGuaranteeSubmitsRecordBidSecurity(t *testing.T) {
 	if code != 200 || out["ref"] != "BG-1" || out["txStatus"] != "VALID" {
 		t.Fatalf("%d %v", code, out)
 	}
-	c := f.snapshot()
+	c := f.submits()
 	if len(c) != 1 || c[0].fn != "RecordBidSecurity" || len(c[0].args) != 5 {
 		t.Fatalf("calls %+v", c)
 	}
@@ -131,7 +162,7 @@ func TestDuplicateGuaranteeIs409(t *testing.T) {
 	if code, out := post(t, srv.URL+"/guarantees", strings.Replace(g1, "B001", "B002", 1)); code != 200 || out["ref"] != "BG-2" {
 		t.Fatalf("other bidder: %d %v", code, out)
 	}
-	if n := len(f.snapshot()); n != 2 {
+	if n := len(f.submits()); n != 2 {
 		t.Fatalf("%d submits, want 2", n)
 	}
 }
@@ -140,7 +171,7 @@ func TestDuplicateSurvivesRestart(t *testing.T) {
 	f := newFake()
 	b, srv, dir := testBank(t, f)
 	post(t, srv.URL+"/guarantees", g1)
-	b2, err := newBank(f, b.key, b.logPath, nil, func() time.Time { return t0 })
+	b2, err := newBank(f, b.key, b.logPath, b.attDir, nil, func() time.Time { return t0 })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,8 +211,8 @@ func TestAttestationVerifiesWithOracleKey(t *testing.T) {
 	f := newFake()
 	b, srv, _ := testBank(t, f)
 	_, out := post(t, srv.URL+"/guarantees", g1)
-	v := &jws.Verifier{Pub: &b.key.PublicKey, Kid: bankKid, Now: func() time.Time { return t0.Add(time.Second) }}
-	var att attestation
+	v := &jws.Verifier{Pub: &b.key.PublicKey, Kid: jws.BankKid, Now: func() time.Time { return t0.Add(time.Second) }}
+	var att jws.Attestation
 	if err := v.Verify(out["jws"], &att); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +237,7 @@ func TestPerformanceSecurityUsesEndorsers(t *testing.T) {
 	if code != 200 || out["ref"] != "PS-1" {
 		t.Fatalf("%d %v", code, out)
 	}
-	c := f.snapshot()[0]
+	c := f.submits()[0]
 	if c.fn != "RecordPerformanceSecurity" || strings.Join(c.orgs, ",") != "lged,bppa,cag" ||
 		len(c.args) != 3 || c.args[0] != "DEMO-A" || !strings.HasPrefix(c.args[1], "PS-1.") || c.args[2] != "70000" {
 		t.Fatalf("call %+v", c)
@@ -220,7 +251,7 @@ func TestPerformanceSecurityDefaultsToGatewayDiscovery(t *testing.T) {
 	f := newFake()
 	_, srv, _ := testBank(t, f)
 	post(t, srv.URL+"/performance-securities", `{"tenderID":"DEMO-A","amount":70000}`)
-	if c := f.snapshot()[0]; c.orgs != nil || c.fn != "RecordPerformanceSecurity" {
+	if c := f.submits()[0]; c.orgs != nil || c.fn != "RecordPerformanceSecurity" {
 		t.Fatalf("call %+v", c)
 	}
 	f.errs["RecordPerformanceSecurity"] = errors.New("boom")
@@ -236,7 +267,7 @@ func TestBadRequests(t *testing.T) {
 		"not json":      `nope`,
 		"unknown field": `{"tenderID":"A","bidderID":"B","amount":1,"validUntil":1,"x":1}`,
 		"trailing":      g1 + g1,
-		"bad tender":    `{"tenderID":"../x","bidderID":"B","amount":1,"validUntil":1}`,
+		"bad tender":    `{"tenderID":"a|b","bidderID":"B","amount":1,"validUntil":1}`,
 		"bad bidder":    `{"tenderID":"A","bidderID":"","amount":1,"validUntil":1}`,
 		"zero amount":   `{"tenderID":"A","bidderID":"B","amount":0,"validUntil":1}`,
 		"huge amount":   `{"tenderID":"A","bidderID":"B","amount":1000000000000001,"validUntil":1}`,
@@ -248,7 +279,7 @@ func TestBadRequests(t *testing.T) {
 		}
 	}
 	for name, body := range map[string]string{
-		"bad tender": `{"tenderID":"a b","amount":1}`,
+		"bad tender": `{"tenderID":"a|b","amount":1}`,
 		"no amount":  `{"tenderID":"A"}`,
 		"not json":   `[`,
 	} {
@@ -273,84 +304,178 @@ func TestNewBankRejectsCorruptLog(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "log")
 	os.WriteFile(p, []byte("not json\n"), 0o600)
-	if _, err := newBank(newFake(), nil, p, nil, time.Now); err == nil {
+	if _, err := newBank(newFake(), nil, p, filepath.Join(t.TempDir(), "a"), nil, time.Now); err == nil {
 		t.Fatal("corrupt log accepted")
 	}
 }
 
 func TestKeyFileIsPrivateAndStable(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "keys")
-	k1, err := loadOrCreateKey(dir)
+	k1, err := loadOrCreateKey(dir, "bank")
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _ := os.Stat(filepath.Join(dir, keyFile))
+	st, _ := os.Stat(filepath.Join(dir, "bank-es256.key.pem"))
 	ds, _ := os.Stat(dir)
 	if st.Mode().Perm() != 0o600 || ds.Mode().Perm() != 0o700 {
 		t.Fatalf("modes %v %v", st.Mode().Perm(), ds.Mode().Perm())
 	}
-	k2, err := loadOrCreateKey(dir)
+	k2, err := loadOrCreateKey(dir, "bank")
 	if err != nil || !k1.Equal(k2) {
 		t.Fatalf("key changed on reload: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, pubFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "bank-es256.pub.pem")); err != nil {
 		t.Fatal(err)
 	}
 	// a key readable by others is refused
-	os.Chmod(filepath.Join(dir, keyFile), 0o644)
-	if _, err := loadOrCreateKey(dir); err == nil {
+	os.Chmod(filepath.Join(dir, "bank-es256.key.pem"), 0o644)
+	if _, err := loadOrCreateKey(dir, "bank"); err == nil {
 		t.Fatal("group-readable key accepted")
 	}
-	os.Chmod(filepath.Join(dir, keyFile), 0o600)
+	os.Chmod(filepath.Join(dir, "bank-es256.key.pem"), 0o600)
 	// garbage and wrong key types are refused
-	os.WriteFile(filepath.Join(dir, keyFile), []byte("junk"), 0o600)
-	if _, err := loadOrCreateKey(dir); err == nil {
+	os.WriteFile(filepath.Join(dir, "bank-es256.key.pem"), []byte("junk"), 0o600)
+	if _, err := loadOrCreateKey(dir, "bank"); err == nil {
 		t.Fatal("junk key accepted")
 	}
-	os.WriteFile(filepath.Join(dir, keyFile), []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"), 0o600)
-	if _, err := loadOrCreateKey(dir); err == nil {
+	os.WriteFile(filepath.Join(dir, "bank-es256.key.pem"), []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"), 0o600)
+	if _, err := loadOrCreateKey(dir, "bank"); err == nil {
 		t.Fatal("bad DER accepted")
 	}
 }
 
-func TestRunBankServesTLSOnLoopbackAndShutsDown(t *testing.T) {
+func TestJWSFileIsStoredPrivatelyAndVerifies(t *testing.T) {
 	f := newFake()
-	var out lockedBuf
-	state := filepath.Join(t.TempDir(), "state")
-	d := deps{getenv: func(string) string { return "" }, stdout: &out, stderr: io.Discard, now: time.Now,
-		connect: func(string, string) (ledger, eventSource, error) { return f, nil, nil }}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan int)
-	go func() { done <- run(ctx, []string{"bank", "--listen", "127.0.0.1:0", "--state-dir", state}, d) }()
-	addr := waitListening(t, &out)
-	client := tlsClient(t, filepath.Join(state, "bank-tls.crt"))
-	resp, err := client.Post("https://"+addr+"/guarantees", "application/json", bytes.NewReader([]byte(g1)))
-	if err != nil {
+	b, srv, _ := testBank(t, f)
+	_, out := post(t, srv.URL+"/guarantees", g1)
+	p := filepath.Join(b.attDir, "BG-1.jws")
+	data, err := os.ReadFile(p)
+	if err != nil || string(data) != out["jws"] {
+		t.Fatalf("stored JWS %v", err)
+	}
+	st, _ := os.Stat(p)
+	ds, _ := os.Stat(b.attDir)
+	if st.Mode().Perm() != 0o600 || ds.Mode().Perm() != 0o700 {
+		t.Fatalf("modes %v %v", st.Mode().Perm(), ds.Mode().Perm())
+	}
+	v := &jws.Verifier{Pub: &b.key.PublicKey, Kid: jws.BankKid, Archive: true, Now: func() time.Time { return t0.Add(24 * time.Hour) }}
+	if err := v.Verify(string(data), nil); err != nil {
 		t.Fatal(err)
 	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(body), `"BG-1"`) {
-		t.Fatalf("%d %s", resp.StatusCode, body)
+}
+
+func TestLedgerAlreadyHoldsAttestationIs409WithExistingRef(t *testing.T) {
+	f := newFake()
+	f.results["?GetBid"] = `{"securityRef":"BG-9.abc"}`
+	_, srv, _ := testBank(t, f)
+	code, out := post(t, srv.URL+"/guarantees", g1)
+	if code != http.StatusConflict || out["existing"] != "BG-9.abc" {
+		t.Fatalf("%d %v", code, out)
 	}
-	// plain HTTP is not served
-	if r, err := http.Get("http://" + addr + "/healthz"); err == nil {
-		b, _ := io.ReadAll(r.Body)
-		r.Body.Close()
-		if r.StatusCode == 200 {
-			t.Fatalf("plain HTTP answered: %s", b)
-		}
+	if len(f.submits()) != 0 {
+		t.Fatal("re-issued although the ledger holds a guarantee")
 	}
+	f2 := newFake()
+	f2.results["?GetTender"] = `{"performanceSecurityRef":"PS-3.def"}`
+	_, srv2, _ := testBank(t, f2)
+	if code, out := post(t, srv2.URL+"/performance-securities", `{"tenderID":"DEMO-A","amount":1}`); code != http.StatusConflict || out["existing"] != "PS-3.def" {
+		t.Fatalf("%d %v", code, out)
+	}
+}
+
+func TestLedgerReadFailureIs502(t *testing.T) {
+	f := newFake()
+	f.errs["?GetBid"] = errors.New("peer down")
+	_, srv, _ := testBank(t, f)
+	if code, _ := post(t, srv.URL+"/guarantees", g1); code != http.StatusBadGateway {
+		t.Fatal(code)
+	}
+	delete(f.errs, "?GetBid")
+	f.results["?GetBid"] = "junk"
+	if code, _ := post(t, srv.URL+"/guarantees", g1); code != http.StatusBadGateway {
+		t.Fatal(code)
+	}
+}
+
+func TestAmbiguousSubmitThatCommittedCountsAsSuccess(t *testing.T) {
+	f := newFake()
+	f.failOnce["RecordBidSecurity"] = errors.New("commit status timeout")
+	f.onSubmitErr = func(fn string, args []string) { // the transaction did commit
+		f.results["?GetBid"] = fmt.Sprintf(`{"securityRef":%q}`, args[2])
+	}
+	b, srv, _ := testBank(t, f)
+	code, out := post(t, srv.URL+"/guarantees", g1)
+	if code != 200 || out["txStatus"] != "VALID" {
+		t.Fatalf("%d %v", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(b.attDir, "BG-1.jws")); err != nil {
+		t.Fatal("the JWS of a committed transaction was deleted")
+	}
+	if code, _ := post(t, srv.URL+"/guarantees", g1); code != http.StatusConflict {
+		t.Fatalf("second: %d", code)
+	}
+}
+
+func TestFailedSubmitRemovesStoredJWS(t *testing.T) {
+	f := newFake()
+	f.errs["RecordBidSecurity"] = errors.New("rejected")
+	b, srv, _ := testBank(t, f)
+	post(t, srv.URL+"/guarantees", g1)
+	if _, err := os.Stat(filepath.Join(b.attDir, "BG-1.jws")); err == nil {
+		t.Fatal("orphan JWS left behind")
+	}
+}
+
+func TestLogFailureIsFatalForTheRequest(t *testing.T) {
+	f := newFake()
+	b, srv, dir := testBank(t, f)
+	b.logPath = dir // a directory: the append fails
+	code, out := post(t, srv.URL+"/guarantees", g1)
+	if code != http.StatusInternalServerError || out["jws"] != "" || !strings.Contains(out["error"], "log failed") {
+		t.Fatalf("%d %v", code, out)
+	}
+	if code, _ := post(t, srv.URL+"/guarantees", g1); code != http.StatusConflict {
+		t.Fatalf("retry: %d", code)
+	}
+}
+
+func TestCancelledRequestDoesNotSubmit(t *testing.T) {
+	f := newFake()
+	b, _, _ := testBank(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	select {
-	case rc := <-done:
-		if rc != 0 {
-			t.Fatalf("exit %d", rc)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("no graceful shutdown")
+	req := httptest.NewRequest("POST", "/guarantees", strings.NewReader(g1)).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	b.handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("code %d", rec.Code)
 	}
-	if !f.closed {
-		t.Fatal("session not closed")
+	if _, err := os.Stat(b.logPath); err == nil {
+		t.Fatal("logged")
+	}
+}
+
+func TestChaincodeIDRule(t *testing.T) {
+	long := strings.Repeat("a", 100)
+	for _, id := range []string{"T/2026", long, "Tender 1", "টেন্ডার-১", strings.Repeat("a", 128)} {
+		if !validID(id) {
+			t.Errorf("%q rejected", id)
+		}
+	}
+	for _, id := range []string{"", "a|b", "a\nb", "a\x00b", strings.Repeat("a", 129), "\xff\xfe"} {
+		if validID(id) {
+			t.Errorf("%q accepted", id)
+		}
+	}
+	f := newFake()
+	_, srv, _ := testBank(t, f)
+	for _, tender := range []string{"T/2026", long} {
+		body := fmt.Sprintf(`{"tenderID":%q,"bidderID":"B001","amount":1,"validUntil":1}`, tender)
+		if code, _ := post(t, srv.URL+"/guarantees", body); code != 200 {
+			t.Errorf("%q: %d", tender, code)
+		}
+	}
+	if code, _ := post(t, srv.URL+"/guarantees", `{"tenderID":"a|b","bidderID":"B001","amount":1,"validUntil":1}`); code != 400 {
+		t.Error("pipe accepted")
 	}
 }

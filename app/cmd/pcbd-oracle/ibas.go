@@ -2,16 +2,19 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"pcbd/internal/jws"
+	"pcbd/internal/sealed"
 )
 
 const (
@@ -19,11 +22,16 @@ const (
 	statusApproved        = "APPROVED"
 	statusPaid            = "PAID"
 	retryDelay            = 2 * time.Second
+	maxAttempts           = 5                      // reads and submits per event before the stream is restarted
+	backoffBase           = 500 * time.Millisecond // doubles per attempt: 0.5 s, 1 s, 2 s, 4 s
 )
 
 type ibas struct {
 	l      ledger
 	src    eventSource
+	key    *ecdsa.PrivateKey
+	attDir string // one 0600 file per signed payment advice
+	now    func() time.Time
 	delay  time.Duration
 	start  uint64
 	out    func(format string, args ...any) // one log line, newline added
@@ -33,8 +41,8 @@ type ibas struct {
 	handed map[string]bool // milestones already paid or seen as paid by this process
 }
 
-func newIbas(l ledger, src eventSource, delay time.Duration, start uint64, out func(string, ...any)) *ibas {
-	return &ibas{l: l, src: src, delay: delay, start: start, out: out, sleep: sleepCtx, handed: map[string]bool{}}
+func newIbas(l ledger, src eventSource, key *ecdsa.PrivateKey, attDir string, delay time.Duration, start uint64, out func(string, ...any)) *ibas {
+	return &ibas{l: l, src: src, key: key, attDir: attDir, now: time.Now, delay: delay, start: start, out: out, sleep: sleepCtx, handed: map[string]bool{}}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) {
@@ -49,9 +57,9 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	}
 }
 
-// run follows the PaymentRequested events from block start until ctx ends. A dropped stream
-// is resubscribed from the last block seen; replayed events are harmless because handle checks
-// the milestone status on the ledger before it submits.
+// run follows the PaymentRequested events from block start until ctx ends. A dropped stream, or an
+// event that still fails after its retries, is resubscribed from that event's block; replayed events
+// are harmless because handle checks the milestone status on the ledger before it submits.
 func (i *ibas) run(ctx context.Context) {
 	next := i.start
 	for ctx.Err() == nil {
@@ -84,68 +92,92 @@ func (i *ibas) consume(ctx context.Context, ch <-chan event, next *uint64) {
 			if ev.Block > *next {
 				*next = ev.Block
 			}
-			i.handle(ctx, ev)
+			if err := i.handle(ctx, ev); err != nil {
+				*next = ev.Block // come back to this event
+				i.out("ibas: giving up on the event of block %d for now: %v", ev.Block, err)
+				return
+			}
 		}
 	}
 }
 
-func (i *ibas) handle(ctx context.Context, ev event) {
+// handle pays the milestone of one PaymentRequested event. Transient failures (reading the milestone,
+// the submit) are retried with bounded exponential backoff, re-reading the milestone before every
+// submit; if they persist the error is returned so that the caller restarts the stream at this block.
+func (i *ibas) handle(ctx context.Context, ev event) error {
 	if ev.Name != eventPaymentRequested {
-		return
+		return nil
 	}
 	var p struct {
 		TenderID string `json:"tenderID"`
 		N        int    `json:"n"`
 	}
-	if err := json.Unmarshal(ev.Payload, &p); err != nil || !idRe.MatchString(p.TenderID) || p.N <= 0 {
+	if err := json.Unmarshal(ev.Payload, &p); err != nil || !validID(p.TenderID) || p.N <= 0 {
 		i.out("ibas: ignoring a malformed %s event in block %d", eventPaymentRequested, ev.Block)
-		return
+		return nil
 	}
 	key := fmt.Sprintf("%s/%d", p.TenderID, p.N)
 	i.mu.Lock()
 	done := i.handed[key]
 	i.mu.Unlock()
 	if done {
-		return
+		return nil
 	}
 	n := strconv.Itoa(p.N)
-	res, err := i.l.Evaluate("GetMilestone", p.TenderID, n)
-	if err != nil {
-		i.out("ibas: cannot read milestone %s of %s: %v", n, p.TenderID, err)
-		return
-	}
-	var ms struct {
-		Status       string `json:"status"`
-		EvidenceHash string `json:"evidenceHash"`
-	}
-	if err := json.Unmarshal(res, &ms); err != nil {
-		i.out("ibas: cannot parse milestone %s of %s: %v", n, p.TenderID, err)
-		return
-	}
-	if ms.Status != statusApproved {
-		i.out("ibas: skip %s milestone %s (status %s, not %s)", p.TenderID, n, ms.Status, statusApproved)
-		if ms.Status == statusPaid {
-			i.markHandled(key)
+	var lastErr error
+	var ref string // set once the advice is signed; reused by every retry so the reference stays the same
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			i.sleep(ctx, backoffBase<<(attempt-1))
 		}
-		return
-	}
-	i.sleep(ctx, i.delay)
-	if ctx.Err() != nil {
-		return
-	}
-	ref := paymentRef(p.TenderID, p.N, ms.EvidenceHash)
-	if _, err := i.l.Submit("RecordPayment", p.TenderID, n, ref); err != nil {
-		if strings.Contains(err.Error(), statusApproved+" required") {
-			i.out("ibas: skip %s milestone %s (no longer %s)", p.TenderID, n, statusApproved)
-			i.markHandled(key)
-			return
+		if ctx.Err() != nil {
+			return nil
 		}
-		i.out("ibas: payment of %s milestone %s failed: %v", p.TenderID, n, err)
-		return
+		res, err := i.l.Evaluate("GetMilestone", p.TenderID, n)
+		if err != nil {
+			lastErr = fmt.Errorf("cannot read milestone %s of %s: %w", n, p.TenderID, err)
+			continue
+		}
+		var ms struct {
+			Status       string `json:"status"`
+			EvidenceHash string `json:"evidenceHash"`
+		}
+		if err := json.Unmarshal(res, &ms); err != nil {
+			i.out("ibas: cannot parse milestone %s of %s: %v", n, p.TenderID, err)
+			return nil
+		}
+		if ms.Status != statusApproved {
+			i.out("ibas: skip %s milestone %s (status %s, not %s)", p.TenderID, n, ms.Status, statusApproved)
+			if ms.Status == statusPaid {
+				i.markHandled(key)
+			}
+			return nil
+		}
+		if ref == "" {
+			i.sleep(ctx, i.delay)
+			if ctx.Err() != nil {
+				return nil
+			}
+			if ref, err = i.signAdvice(p.TenderID, p.N, ms.EvidenceHash); err != nil {
+				i.out("ibas: cannot sign the payment advice for %s milestone %s: %v", p.TenderID, n, err)
+				return nil
+			}
+		}
+		if _, err := i.l.SubmitContext(ctx, "RecordPayment", p.TenderID, n, ref); err != nil {
+			if strings.Contains(err.Error(), statusApproved+" required") {
+				i.out("ibas: skip %s milestone %s (no longer %s)", p.TenderID, n, statusApproved)
+				i.markHandled(key)
+				return nil
+			}
+			lastErr = fmt.Errorf("payment of %s milestone %s failed: %w", p.TenderID, n, err)
+			continue
+		}
+		i.markHandled(key)
+		i.paid.Add(1)
+		i.out("ibas: paid %s milestone %s ref %s", p.TenderID, n, ref)
+		return nil
 	}
-	i.markHandled(key)
-	i.paid.Add(1)
-	i.out("ibas: paid %s milestone %s ref %s", p.TenderID, n, ref)
+	return lastErr
 }
 
 func (i *ibas) markHandled(key string) {
@@ -154,12 +186,30 @@ func (i *ibas) markHandled(key string) {
 	i.mu.Unlock()
 }
 
-// paymentRef is "IBAS-<tender>-<n>.<sha256 of the payment advice>". The advice (tender, milestone,
-// evidence hash) stays off chain; only its hash is recorded.
-func paymentRef(tender string, n int, evidenceHash string) string {
-	advice, _ := json.Marshal(map[string]any{"tenderID": tender, "n": n, "evidenceHash": evidenceHash})
-	sum := sha256.Sum256(advice)
-	return fmt.Sprintf("IBAS-%s-%d.%s", tender, n, hex.EncodeToString(sum[:]))
+// signAdvice signs the payment advice (tender, milestone, evidence hash) as an ES256 JWS, stores it
+// and returns the on-chain reference "IBAS-<tender>-<n>.<sha256 of the JWS>".
+func (i *ibas) signAdvice(tender string, n int, evidenceHash string) (string, error) {
+	jti, err := jws.NewJti()
+	if err != nil {
+		return "", err
+	}
+	serial := fmt.Sprintf("IBAS-%s-%d", tender, n)
+	iat := i.now().Unix()
+	token, err := jws.Sign(i.key, jws.IBASKid, jws.Attestation{
+		Claims:   jws.Claims{Iss: jws.IBASIssuer, Sub: serial, Iat: iat, Exp: iat + jws.Lifetime, Jti: jti},
+		TenderID: tender, N: n, EvidenceHash: evidenceHash,
+	})
+	if err != nil {
+		return "", err
+	}
+	ref := jws.ChainRef(serial, token)
+	// The file is named by the hash (a tender ID may hold characters that are not safe in a file name).
+	// It is kept even if the submit later fails: an orphan advice is harmless, a lost one is not.
+	name := "ibas-" + ref[strings.LastIndex(ref, ".")+1:] + ".jws"
+	if err := sealed.WritePrivateFile(i.attDir, name, []byte(token), false); err != nil {
+		return "", err
+	}
+	return ref, nil
 }
 
 func (i *ibas) handler() http.Handler {
@@ -190,27 +240,36 @@ func runIbas(ctx context.Context, args []string, d deps) error {
 	if *delay < 0 {
 		return usageError("--delay must not be negative")
 	}
+	auth, err := loadClientAuth(c.clientCA, c.allowClient)
+	if err != nil {
+		return err
+	}
 	ln, err := listenLoopback(c.listen)
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
+	key, err := loadOrCreateKey(c.stateDir, "ibas")
+	if err != nil {
+		return err
+	}
 	l, src, err := d.connect(c.network, c.as)
 	if err != nil {
 		return err
 	}
 	defer l.Close()
 	var logMu sync.Mutex
-	o := newIbas(l, src, *delay, *start, func(format string, a ...any) {
+	o := newIbas(l, src, key, filepath.Join(c.stateDir, "attestations"), *delay, *start, func(format string, a ...any) {
 		logMu.Lock()
 		defer logMu.Unlock()
 		fmt.Fprintf(d.stdout, format+"\n", a...)
 	})
+	o.now = d.now
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
 	go func() { defer close(done); o.run(rctx) }()
-	err = serveTLS(rctx, d, ln, o.handler(), c.stateDir, "ibas")
+	err = serveTLS(rctx, d, ln, o.handler(), c.stateDir, "ibas", auth)
 	cancel()
 	<-done
 	return err

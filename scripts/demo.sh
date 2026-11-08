@@ -65,6 +65,16 @@ expect() {
   echo "    ok: $3 = $2"
 }
 
+# b64url_dec <string>: decode base64url without padding (JWS segments).
+b64url_dec() {
+  local s
+  s=$(printf '%s' "$1" | tr '_-' '/+')
+  while [ $((${#s} % 4)) -ne 0 ]; do s="$s="; done
+  printf '%s' "$s" | base64 -d
+}
+# b64url_enc: encode stdin as base64url without padding.
+b64url_enc() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
+
 # wait_until <unix time> <what>: sleep until the clock is strictly past the deadline.
 wait_until() {
   local ts=$1 what=$2 left
@@ -106,29 +116,51 @@ echo "    IPFS node reachable at $IPFS_API"
 
 say "Starting the oracle simulators: bank (bb/bank1, 127.0.0.1:8091) and IBAS (finance/ibas1, 127.0.0.1:8092), HTTPS, loopback only"
 # R14 writes the AWARD key, so the bank oracle names the endorsers explicitly: PE (lged) + BPPA + CAG.
-"$ORACLE" bank --listen 127.0.0.1:8091 --state-dir "$ORA" --perf-endorsers lged,bppa,cag >"$ORA/bank.out" 2>&1 &
+# Mutual TLS: a throw-away client CA and one client certificate (CN pcbd-demo-client) per run; the CA key is
+# deleted at once, the client key stays 0600 in the 0700 .pcbd-oracle directory.
+CLIENT_CN=pcbd-demo-client
+mkdir -m 700 "$ORA/client"
+(
+  umask 077
+  cd "$ORA/client"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ca.key -out ca.crt -days 1 \
+    -subj "/CN=pcbd-demo-client-ca" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" 2>/dev/null
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout client.key -out client.csr -subj "/CN=$CLIENT_CN" 2>/dev/null
+  printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n' >ext.cnf
+  openssl x509 -req -in client.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out client.crt -days 1 -extfile ext.cnf 2>/dev/null
+  rm -f ca.key client.csr ext.cnf ca.srl
+)
+[ "$(stat -c %a "$ORA/client/client.key")" = "600" ] || die "the demo client key is not mode 0600"
+# ocurl <bank|ibas> <curl args...>: HTTPS to an oracle, trusting its per-run certificate and presenting the client certificate.
+ocurl() { local name=$1; shift; curl -sS --max-time 150 --cacert "$ORA/$name-tls.crt" --cert "$ORA/client/client.crt" --key "$ORA/client/client.key" "$@"; }
+"$ORACLE" bank --listen 127.0.0.1:8091 --state-dir "$ORA" --client-ca "$ORA/client/ca.crt" --allow-client "$CLIENT_CN" \
+  --perf-endorsers lged,bppa,cag >"$ORA/bank.out" 2>&1 &
 ORACLE_PIDS="$ORACLE_PIDS $!"
-"$ORACLE" ibas --listen 127.0.0.1:8092 --state-dir "$ORA" >"$ORA/ibas.out" 2>&1 &
+"$ORACLE" ibas --listen 127.0.0.1:8092 --state-dir "$ORA" --client-ca "$ORA/client/ca.crt" --allow-client "$CLIENT_CN" \
+  >"$ORA/ibas.out" 2>&1 &
 ORACLE_PIDS="$ORACLE_PIDS $!"
 for name in bank ibas; do
   port=8091
   if [ "$name" = ibas ]; then port=8092; fi
   ready=""
   for _ in $(seq 1 60); do
-    if curl -sf --max-time 3 --cacert "$ORA/$name-tls.crt" "https://127.0.0.1:$port/healthz" >/dev/null 2>&1; then ready=1; break; fi
+    if ocurl "$name" -f --max-time 3 "https://127.0.0.1:$port/healthz" >/dev/null 2>&1; then ready=1; break; fi
     sleep 1
   done
   [ -n "$ready" ] || die "the $name oracle did not come up on 127.0.0.1:$port: $(tail -n 5 "$ORA/$name.out" 2>/dev/null)"
   echo "    $name oracle answers on https://127.0.0.1:$port"
 done
-[ "$(stat -c %a "$ORA/bank-es256.key.pem")" = "600" ] || die "the oracle signing key is not mode 0600"
+[ "$(stat -c %a "$ORA/bank-es256.key.pem")" = "600" ] && [ "$(stat -c %a "$ORA/ibas-es256.key.pem")" = "600" ] || die "an oracle signing key is not mode 0600"
+# Without a client certificate (or with an unlisted one) the oracle must not answer.
+if curl -sS --max-time 10 --cacert "$ORA/bank-tls.crt" "$BANK_URL/healthz" >/dev/null 2>&1; then die "the bank oracle answered a client without a certificate"; fi
+echo "    ok: a request without a client certificate is refused"
 
 # bank_post <path> <json body>: POST to the bank oracle; sets BANK_CODE and BANK_BODY.
 BANK_CODE=""
 BANK_BODY=""
 bank_post() {
   local resp
-  resp=$(curl -sS --max-time 150 --cacert "$ORA/bank-tls.crt" -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -d "$2" "$BANK_URL$1") || die "bank oracle request $1 failed"
+  resp=$(ocurl bank -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -d "$2" "$BANK_URL$1") || die "bank oracle request $1 failed"
   BANK_CODE=${resp##*$'\n'}
   BANK_BODY=${resp%$'\n'*}
 }
@@ -241,8 +273,22 @@ for id in B001 B002 B003; do
   expect "$g_status" "VALID" "bank oracle transaction status for $id"
   expect "$(jq -r .securityRef <<<"$(pc civil/public query GetBid DEMO-A "$id")")" "$g_chain" "$id security reference on chain equals the oracle's reference"
   expect "$g_chain" "$g_ref.$(sha "$g_jws")" "$id on-chain reference is the serial plus the SHA-256 of the JWS (no document on chain)"
-  expect "$(cut -d. -f1 <<<"$g_jws" | tr '_-' '/+' | base64 -d 2>/dev/null)" '{"alg":"ES256","kid":"bank-es256-1"}' "$id attestation header"
-  expect "$(cut -d. -f2 <<<"$g_jws" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r '[.iss, .tenderID, .bidderID, (.exp - .iat | tostring)] | join(" ")')" "BankOracleMSP DEMO-A $id 600" "$id attestation claims"
+  expect "$(b64url_dec "$(cut -d. -f1 <<<"$g_jws")")" '{"alg":"ES256","kid":"bank-es256-1"}' "$id attestation header"
+  expect "$(b64url_dec "$(cut -d. -f2 <<<"$g_jws")" | jq -r '[.iss, .tenderID, .bidderID, (.exp - .iat | tostring)] | join(" ")')" "BankOracleMSP DEMO-A $id 600" "$id attestation claims"
+  [ -f "$ORA/attestations/$g_ref.jws" ] && [ "$(stat -c %a "$ORA/attestations/$g_ref.jws")" = "600" ] || die "the bank oracle did not keep $g_ref.jws as a 0600 file"
+  # Audit: the stored JWS verifies under the pinned bank key and matches the ledger (claims and hash reference).
+  v_out=$(pc civil/public verify-attestation --kind guarantee --tender DEMO-A --bidder "$id" --jws "$ORA/attestations/$g_ref.jws" --pub "$ORA/bank-es256.pub.pem")
+  expect "$v_out" "verified guarantee $g_ref ref=$g_chain" "$id attestation verifies against the pinned key and the ledger"
+  if [ "$id" = B001 ]; then
+    # Tampered copy: the amount in the payload is changed, the signature kept.
+    tampered="$(cut -d. -f1 <<<"$g_jws").$(b64url_dec "$(cut -d. -f2 <<<"$g_jws")" | jq -c '.amount = 99999999' | tr -d '\n' | b64url_enc).$(cut -d. -f3 <<<"$g_jws")"
+    printf '%s' "$tampered" >"$TMPD/tampered.jws"
+    if t_out=$(pc civil/public verify-attestation --kind guarantee --tender DEMO-A --bidder "$id" --jws "$TMPD/tampered.jws" --pub "$ORA/bank-es256.pub.pem" 2>&1); then die "a tampered JWS was accepted: $t_out"; fi
+    case "$t_out" in
+      *"bad signature"*) echo "    ok: tampered attestation refused: $t_out" ;;
+      *) die "unexpected message for a tampered JWS: $t_out" ;;
+    esac
+  fi
 done
 bank_post /guarantees "{\"tenderID\":\"DEMO-A\",\"bidderID\":\"B001\",\"amount\":10000,\"validUntil\":$((CLOSE_A + 121 * D))}"
 expect "$BANK_CODE" "409" "a second guarantee for B001 is refused (replay protection)"
@@ -369,6 +415,9 @@ bank_post /performance-securities '{"tenderID":"DEMO-A","amount":70000}'
 expect "$BANK_CODE" "200" "bank oracle HTTP status for the performance security"
 echo "    bank oracle: $(jq -r .ref <<<"$BANK_BODY") performance security for DEMO-A $(jq -r .txStatus <<<"$BANK_BODY")"
 expect "$(jq -r .txStatus <<<"$BANK_BODY")" "VALID" "performance security transaction status"
+ps_ref=$(jq -r .ref <<<"$BANK_BODY")
+v_out=$(pc civil/public verify-attestation --kind performance --tender DEMO-A --amount 70000 --jws "$ORA/attestations/$ps_ref.jws" --pub "$ORA/bank-es256.pub.pem")
+expect "$v_out" "verified performance $ps_ref ref=$(jq -r .chainRef <<<"$BANK_BODY")" "performance security attestation verifies against the pinned key and the ledger"
 tender_a=$(pc civil/public query GetTender DEMO-A)
 status=$(jq -r .status <<<"$tender_a")
 expect "$status" "CONTRACTED" "DEMO-A status after performance security"
@@ -399,6 +448,13 @@ case "$pref" in
   IBAS-DEMO-A-1.????????????????????????????????????????????????????????????????) echo "    ok: payment reference on chain is a hash reference: $pref" ;;
   *) die "unexpected payment reference on chain: $pref" ;;
 esac
+# The IBAS oracle signed the payment advice (ES256, its own key) and kept it; the reference is the hash of that JWS.
+advice="$ORA/attestations/ibas-${pref##*.}.jws"
+[ -f "$advice" ] && [ "$(stat -c %a "$advice")" = "600" ] || die "the IBAS oracle did not keep its payment advice as a 0600 file ($advice)"
+v_out=$(pc civil/public verify-attestation --kind payment --tender DEMO-A --milestone 1 --jws "$advice" --pub "$ORA/ibas-es256.pub.pem")
+expect "$v_out" "verified payment IBAS-DEMO-A-1 ref=$pref" "payment advice verifies against the pinned IBAS key and the ledger"
+if v_out=$(pc civil/public verify-attestation --kind payment --tender DEMO-A --milestone 1 --jws "$advice" --pub "$ORA/bank-es256.pub.pem" 2>&1); then die "the payment advice verified under the bank key: $v_out"; fi
+echo "    ok: the payment advice does not verify under the bank key"
 
 say "Summary and checks"
 flag_line() {

@@ -272,7 +272,22 @@ func (s *Session) Evaluate(fn string, args ...string) ([]byte, error) {
 // Submit endorses, orders and waits for the commit of a transaction. The
 // gateway chooses endorsers from the chaincode's endorsement policy.
 func (s *Session) Submit(fn string, args ...string) ([]byte, error) {
-	return s.submit(nil, fn, args)
+	return s.submit(context.Background(), nil, fn, args)
+}
+
+// SubmitContext is Submit bounded by ctx as well as by the configured timeouts: cancelling ctx
+// abandons the wait (the transaction may still commit; the caller must re-read the ledger).
+func (s *Session) SubmitContext(ctx context.Context, fn string, args ...string) ([]byte, error) {
+	return s.submit(ctx, nil, fn, args)
+}
+
+// SubmitWithOrgsContext is SubmitWithOrgs bounded by ctx.
+func (s *Session) SubmitWithOrgsContext(ctx context.Context, orgs []string, fn string, args ...string) ([]byte, error) {
+	msps, err := resolveMSPs(orgs)
+	if err != nil {
+		return nil, err
+	}
+	return s.submit(ctx, msps, fn, args)
 }
 
 // SubmitWithOrgs forces the endorsing organisations (keys such as "lged" or MSP
@@ -282,10 +297,10 @@ func (s *Session) SubmitWithOrgs(orgs []string, fn string, args ...string) ([]by
 	if err != nil {
 		return nil, err
 	}
-	return s.submit(msps, fn, args)
+	return s.submit(context.Background(), msps, fn, args)
 }
 
-func (s *Session) submit(msps []string, fn string, args []string) ([]byte, error) {
+func (s *Session) submit(parent context.Context, msps []string, fn string, args []string) ([]byte, error) {
 	opts := []client.ProposalOption{client.WithArguments(args...)}
 	if len(msps) > 0 {
 		opts = append(opts, client.WithEndorsingOrganizations(msps...))
@@ -294,19 +309,19 @@ func (s *Session) submit(msps []string, fn string, args []string) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	endorseCtx, cancel := context.WithTimeout(context.Background(), s.cfg.EndorseTimeout)
+	endorseCtx, cancel := context.WithTimeout(parent, s.cfg.EndorseTimeout)
 	defer cancel()
 	tx, err := proposal.EndorseWithContext(endorseCtx)
 	if err != nil {
 		return nil, err
 	}
-	submitCtx, cancel2 := context.WithTimeout(context.Background(), s.cfg.SubmitTimeout)
+	submitCtx, cancel2 := context.WithTimeout(parent, s.cfg.SubmitTimeout)
 	defer cancel2()
 	commit, err := tx.SubmitWithContext(submitCtx)
 	if err != nil {
 		return nil, err
 	}
-	statusCtx, cancel3 := context.WithTimeout(context.Background(), s.cfg.CommitTimeout)
+	statusCtx, cancel3 := context.WithTimeout(parent, s.cfg.CommitTimeout)
 	defer cancel3()
 	st, err := commit.StatusWithContext(statusCtx)
 	if err != nil {

@@ -402,6 +402,9 @@ check("demo.sh runs the oracle simulators on loopback and uses them for R4, R14 
       "pcbd-oracle" in dtxt and "127.0.0.1:8091" in dtxt and "127.0.0.1:8092" in dtxt and "/guarantees" in dtxt
       and "/performance-securities" in dtxt and "--perf-endorsers" in dtxt
       and "inv bb/bank1" not in dtxt and "inv finance/ibas1" not in dtxt)
+check("demo.sh secures the oracles with mutual TLS and audits the attestations",
+      "--client-ca" in dtxt and "--allow-client" in dtxt and "--cert " in dtxt and "verify-attestation --kind guarantee" in dtxt
+      and "verify-attestation --kind performance" in dtxt and "verify-attestation --kind payment" in dtxt and "tampered" in dtxt)
 check("demo.sh runs the conflict-of-interest check", " coi --tender DEMO-A" in dtxt and "CONFLICT lged/tec1 spouse-owner B003" in dtxt)
 
 print(f"\n{passed} passed, {len(failures)} failed")

@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -302,5 +303,61 @@ func TestVerifierConfig(t *testing.T) {
 	live, _ := Sign(k, "bank-1", Claims{Iat: time.Now().Unix(), Exp: time.Now().Unix() + 60, Jti: "x"})
 	if err := (&Verifier{Pub: &k.PublicKey, Kid: "bank-1"}).Verify(live, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVerifyRejectsDuplicateHeaderMember(t *testing.T) {
+	k := newKey(t)
+	pl, _ := json.Marshal(goodClaims("n1"))
+	for name, hdr := range map[string]string{
+		"dup kid": `{"alg":"ES256","kid":"evil","kid":"bank-1"}`,
+		"dup alg": `{"alg":"none","alg":"ES256","kid":"bank-1"}`,
+	} {
+		if err := verifier(k).Verify(forge(t, k, hdr, string(pl)), nil); err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if hasDuplicateKey([]byte(`[1]`)) || hasDuplicateKey([]byte(`{"a":`)) || hasDuplicateKey([]byte(`{"a":1,"b":{"a":2}}`)) {
+		t.Error("false positive")
+	}
+}
+
+func TestPayloadMismatchDoesNotBurnJti(t *testing.T) {
+	k := newKey(t)
+	tok, _ := Sign(k, "bank-1", goodClaims("n1"))
+	v := verifier(k)
+	var wrong struct {
+		TenderID int `json:"tenderID"` // the payload holds a string
+	}
+	if err := v.Verify(tok, &wrong); err == nil {
+		t.Fatal("mismatched claims accepted")
+	}
+	if err := v.Verify(tok, nil); err != nil {
+		t.Fatalf("jti burnt by a failed unmarshal: %v", err)
+	}
+}
+
+func TestArchiveModeChecksSignatureButNotExpiry(t *testing.T) {
+	k := newKey(t)
+	tok, _ := Sign(k, "bank-1", goodClaims("n1"))
+	v := verifier(k)
+	v.Archive = true
+	v.Now = func() time.Time { return t0.Add(48 * time.Hour) }
+	if err := v.Verify(tok, nil); err != nil {
+		t.Fatalf("archived token rejected: %v", err)
+	}
+	other := newKey(t)
+	v2 := verifier(other)
+	v2.Archive = true
+	if err := v2.Verify(tok, nil); err == nil {
+		t.Fatal("archive mode skipped the signature check")
+	}
+}
+
+func TestChainRef(t *testing.T) {
+	r := ChainRef("BG-1", "a.b.c")
+	sum := sha256.Sum256([]byte("a.b.c"))
+	if r != "BG-1."+hex.EncodeToString(sum[:]) {
+		t.Fatal(r)
 	}
 }
