@@ -6,6 +6,11 @@ report/build/preview.pdf
 __pycache__/
 *.pyc
 
+# Phase 4 client artifacts (docs/IMPLEMENTATION_PLAN.md)
+app/bin/
+.pcbd/
+opening-shares/
+
 # network (generated; never commit)
 network/organizations/
 network/channel-artifacts/

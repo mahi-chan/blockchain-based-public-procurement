@@ -1,0 +1,482 @@
+// Command pcbd is the ProcureChain-BD command line client. It talks to the
+// Fabric Gateway as one network user and exposes every chaincode function plus
+// helpers for the sealed-bid commitments.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"pcbd/internal/fabric"
+	"pcbd/internal/sealed"
+)
+
+// maxAmount mirrors MaxAmount in chaincode/model.go (10^15 whole BDT).
+const maxAmount = int64(1_000_000_000_000_000)
+
+const estimateBidder = "ESTIMATE"
+
+// notInSealMsg is part of the error GetInclusionProof returns for an unknown
+// commitment ("commitment not in the seal of tender %s", chaincode/contract.go).
+// TestNotInSealMessageMatchesChaincode pins it to the chaincode source.
+const notInSealMsg = "not in the seal"
+
+// ledger is the part of fabric.Session the commands use (faked in tests).
+type ledger interface {
+	Submit(fn string, args ...string) ([]byte, error)
+	SubmitWithOrgs(orgs []string, fn string, args ...string) ([]byte, error)
+	Evaluate(fn string, args ...string) ([]byte, error)
+	Close()
+}
+
+type deps struct {
+	getenv    func(string) string
+	connect   func(networkDir, user string) (ledger, error)
+	attribute func(networkDir, user, name string) (string, error)
+}
+
+func realDeps() deps {
+	return deps{
+		getenv: os.Getenv,
+		connect: func(networkDir, user string) (ledger, error) {
+			return fabric.Connect(networkDir, user)
+		},
+		attribute: func(networkDir, user, name string) (string, error) {
+			id, err := fabric.LoadIdentity(networkDir, user)
+			if err != nil {
+				return "", err
+			}
+			v, ok := id.Attribute(name)
+			if !ok {
+				return "", fmt.Errorf("the certificate of %s has no %q attribute", user, name)
+			}
+			return v, nil
+		},
+	}
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, realDeps()))
+}
+
+const usageText = `Usage: pcbd [global flags] <command> [arguments]
+
+Global flags (each also settable by environment variable):
+  --network <dir>   network directory with organizations/ (PCBD_NETWORK, default ./network)
+  --as <org/user>   identity to act as, e.g. lged/pe1 (PCBD_AS)
+  --secrets <dir>   local directory for bid secrets (PCBD_SECRETS, default ./.pcbd)
+
+Commands:
+  invoke [--endorsers org1,org2] <Fn> [args...]
+                           submit a transaction and wait for it to commit; --endorsers forces the
+                           endorsing orgs (fallback if discovery misses a key-level policy).
+                           Do not pass secrets (salts) through invoke: use reveal and
+                           finalize-evaluation, which read them from the secret store.
+  query <Fn> [args...]     evaluate a read-only function
+  commit-estimate --tender T --estimate E [--force]
+                           commit to the official estimate; saves the salt locally
+  commit-bid --tender T --price P [--package-cid C] [--force]
+                           commit to a bid (bidder ID from the certificate); saves the salt locally
+  reveal --tender T [--bidder B]
+                           reveal a bid from the saved secret (RevealBid)
+  finalize-evaluation --tender T [--non-responsive B1,B2] [--endorsers org1,org2]
+                           open the estimate commitment from the saved secret (FinalizeEvaluation)
+  verify-bid --tender T --commitment C
+                           check a commitment against the sealed Merkle root
+  flags <tender>           list transparency flags raised on a tender
+
+Environment: PCBD_CHANNEL, PCBD_CHAINCODE, PCBD_CONTRACT, PCBD_PEER_ENDPOINT,
+PCBD_{EVALUATE,ENDORSE,SUBMIT,COMMIT}_TIMEOUT.
+`
+
+type cli struct {
+	d       deps
+	out     io.Writer
+	err     io.Writer
+	network string
+	as      string
+	secrets string
+}
+
+func run(args []string, stdout, stderr io.Writer, d deps) int {
+	c := &cli{d: d, out: stdout, err: stderr}
+	def := func(env, fallback string) string {
+		if v := d.getenv(env); v != "" {
+			return v
+		}
+		return fallback
+	}
+	fs := flag.NewFlagSet("pcbd", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&c.network, "network", def("PCBD_NETWORK", "./network"), "")
+	fs.StringVar(&c.as, "as", d.getenv("PCBD_AS"), "")
+	fs.StringVar(&c.secrets, "secrets", def("PCBD_SECRETS", "./.pcbd"), "")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			fmt.Fprint(stdout, usageText)
+			return 0
+		}
+		fmt.Fprintf(stderr, "pcbd: %v\n\n%s", err, usageText)
+		return 2
+	}
+	rest := fs.Args()
+	if len(rest) == 0 {
+		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+	cmd, cargs := rest[0], rest[1:]
+	if cmd == "help" {
+		fmt.Fprint(stdout, usageText)
+		return 0
+	}
+	switch cmd {
+	case "invoke", "query", "commit-estimate", "commit-bid", "reveal", "finalize-evaluation", "verify-bid", "flags":
+	default:
+		fmt.Fprintf(stderr, "pcbd: unknown command %q\n\n%s", cmd, usageText)
+		return 2
+	}
+	if c.as == "" {
+		fmt.Fprintf(stderr, "pcbd: --as <org/user> is required (or set PCBD_AS)\n")
+		return 2
+	}
+	var err error
+	switch cmd {
+	case "invoke":
+		err = c.callFn(true, cargs)
+	case "query":
+		err = c.callFn(false, cargs)
+	case "commit-estimate":
+		err = c.commitEstimate(cargs)
+	case "commit-bid":
+		err = c.commitBid(cargs)
+	case "reveal":
+		err = c.reveal(cargs)
+	case "finalize-evaluation":
+		err = c.finalizeEvaluation(cargs)
+	case "verify-bid":
+		err = c.verifyBid(cargs)
+	case "flags":
+		err = c.flags(cargs)
+	}
+	return c.finish(err)
+}
+
+// usageError marks mistakes in command arguments (exit code 2).
+type usageError string
+
+func (e usageError) Error() string { return string(e) }
+
+func (c *cli) finish(err error) int {
+	if err == nil {
+		return 0
+	}
+	if u, ok := err.(usageError); ok {
+		fmt.Fprintf(c.err, "pcbd: %s\n", string(u))
+		return 2
+	}
+	fmt.Fprintf(c.err, "ERROR: %s\n", fabric.ErrorMessage(err))
+	return 1
+}
+
+func (c *cli) subFlags(name string, args []string, setup func(*flag.FlagSet)) error {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	setup(fs)
+	if err := fs.Parse(args); err != nil {
+		return usageError(fmt.Sprintf("%s: %v", name, err))
+	}
+	if fs.NArg() > 0 {
+		return usageError(fmt.Sprintf("%s: unexpected argument %q", name, fs.Arg(0)))
+	}
+	return nil
+}
+
+func (c *cli) callFn(submit bool, args []string) error {
+	if len(args) == 0 {
+		return usageError("invoke/query need a function name, e.g. query GetTender T1")
+	}
+	var endorsers []string
+	if submit && strings.HasPrefix(args[0], "--endorsers") {
+		list, rest, err := parseEndorsers(args)
+		if err != nil {
+			return err
+		}
+		endorsers, args = list, rest
+		if len(args) == 0 {
+			return usageError("invoke --endorsers needs a function name after it")
+		}
+	}
+	l, err := c.d.connect(c.network, c.as)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	var res []byte
+	if len(endorsers) > 0 {
+		res, err = l.SubmitWithOrgs(endorsers, args[0], args[1:]...)
+	} else if submit {
+		res, err = l.Submit(args[0], args[1:]...)
+	} else {
+		res, err = l.Evaluate(args[0], args[1:]...)
+	}
+	if err != nil {
+		return err
+	}
+	c.printResult(res)
+	return nil
+}
+
+// parseEndorsers accepts "--endorsers a,b" or "--endorsers=a,b" at the start of args.
+func parseEndorsers(args []string) (list, rest []string, err error) {
+	var val string
+	switch {
+	case strings.HasPrefix(args[0], "--endorsers="):
+		val, rest = strings.TrimPrefix(args[0], "--endorsers="), args[1:]
+	case args[0] == "--endorsers" && len(args) > 1:
+		val, rest = args[1], args[2:]
+	default:
+		return nil, nil, usageError("--endorsers needs a comma separated list of orgs, e.g. --endorsers lged,bppa,bcc")
+	}
+	list = splitList(val)
+	if len(list) == 0 {
+		return nil, nil, usageError("--endorsers list is empty")
+	}
+	return list, rest, nil
+}
+
+func (c *cli) printResult(res []byte) {
+	if s := strings.TrimRight(string(res), "\n"); s != "" {
+		fmt.Fprintln(c.out, s)
+	}
+}
+
+func checkAmount(name string, v int64) error {
+	if v <= 0 || v > maxAmount {
+		return usageError(fmt.Sprintf("%s must be between 1 and %d", name, maxAmount))
+	}
+	return nil
+}
+
+func (c *cli) commitEstimate(args []string) error {
+	var tender string
+	var estimate int64
+	var force bool
+	if err := c.subFlags("commit-estimate", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&tender, "tender", "", "")
+		fs.Int64Var(&estimate, "estimate", 0, "")
+		fs.BoolVar(&force, "force", false, "")
+	}); err != nil {
+		return err
+	}
+	if tender == "" {
+		return usageError("commit-estimate: --tender is required")
+	}
+	if err := checkAmount("--estimate", estimate); err != nil {
+		return err
+	}
+	salt, err := sealed.NewSalt()
+	if err != nil {
+		return err
+	}
+	sec := sealed.Secret{TenderID: tender, BidderID: estimateBidder, Price: estimate, Salt: salt,
+		Commitment: sealed.EstimateCommitment(tender, estimate, salt)}
+	if err := sealed.SaveSecret(c.secrets, sec, force); err != nil {
+		return err
+	}
+	fmt.Fprintln(c.out, sec.Commitment)
+	return nil
+}
+
+func (c *cli) commitBid(args []string) error {
+	var tender, cid string
+	var price int64
+	var force bool
+	if err := c.subFlags("commit-bid", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&tender, "tender", "", "")
+		fs.Int64Var(&price, "price", 0, "")
+		fs.StringVar(&cid, "package-cid", "", "")
+		fs.BoolVar(&force, "force", false, "")
+	}); err != nil {
+		return err
+	}
+	if tender == "" {
+		return usageError("commit-bid: --tender is required")
+	}
+	if err := checkAmount("--price", price); err != nil {
+		return err
+	}
+	bidder, err := c.d.attribute(c.network, c.as, "bidderId")
+	if err != nil {
+		return err
+	}
+	salt, err := sealed.NewSalt()
+	if err != nil {
+		return err
+	}
+	sec := sealed.Secret{TenderID: tender, BidderID: bidder, Price: price, Salt: salt, PackageCID: cid,
+		Commitment: sealed.BidCommitment(tender, bidder, price, salt)}
+	if err := sealed.SaveSecret(c.secrets, sec, force); err != nil {
+		return err
+	}
+	fmt.Fprintln(c.out, sec.Commitment)
+	return nil
+}
+
+func (c *cli) reveal(args []string) error {
+	var tender, bidder string
+	if err := c.subFlags("reveal", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&tender, "tender", "", "")
+		fs.StringVar(&bidder, "bidder", "", "")
+	}); err != nil {
+		return err
+	}
+	if tender == "" {
+		return usageError("reveal: --tender is required")
+	}
+	if bidder == "" {
+		var err error
+		if bidder, err = c.d.attribute(c.network, c.as, "bidderId"); err != nil {
+			return usageError("reveal: pass --bidder, the certificate has no bidderId: " + err.Error())
+		}
+	}
+	sec, err := sealed.LoadSecret(c.secrets, tender, bidder)
+	if err != nil {
+		return err
+	}
+	// A wrong reveal by the bidder is irreversible (rule R8 marks the bid INVALID),
+	// so refuse locally if the stored fields do not reproduce the stored commitment.
+	if got := sealed.BidCommitment(sec.TenderID, sec.BidderID, sec.Price, sec.Salt); got != sec.Commitment {
+		return fmt.Errorf("the saved secret for %s/%s is inconsistent with its commitment; refusing to reveal (it would mark the bid INVALID)", tender, bidder)
+	}
+	l, err := c.d.connect(c.network, c.as)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	// A mismatch by the bidder itself returns status INVALID without error (rule R8):
+	// that is a successful transaction, so the status is printed and the exit code is 0.
+	res, err := l.Submit("RevealBid", sec.TenderID, sec.BidderID, fmt.Sprint(sec.Price), sec.Salt)
+	if err != nil {
+		return err
+	}
+	c.printResult(res)
+	return nil
+}
+
+func (c *cli) verifyBid(args []string) error {
+	var tender, commitment string
+	if err := c.subFlags("verify-bid", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&tender, "tender", "", "")
+		fs.StringVar(&commitment, "commitment", "", "")
+	}); err != nil {
+		return err
+	}
+	if tender == "" || commitment == "" {
+		return usageError("verify-bid: --tender and --commitment are required")
+	}
+	l, err := c.d.connect(c.network, c.as)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	proof, err := l.Evaluate("GetInclusionProof", tender, commitment)
+	if err != nil {
+		if strings.Contains(fabric.ErrorMessage(err), notInSealMsg) {
+			fmt.Fprintln(c.out, "included: false")
+			return nil
+		}
+		return err
+	}
+	ok, err := l.Evaluate("VerifyInclusion", tender, commitment, string(proof))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "included: %s\n", strings.TrimSpace(string(ok)))
+	return nil
+}
+
+func (c *cli) flags(args []string) error {
+	if len(args) != 1 {
+		return usageError("flags needs exactly one argument: the tender ID")
+	}
+	l, err := c.d.connect(c.network, c.as)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	res, err := l.Evaluate("ListFlags", args[0])
+	if err != nil {
+		return err
+	}
+	var list []struct {
+		Code    string `json:"code"`
+		Subject string `json:"subject"`
+		Detail  string `json:"detail"`
+	}
+	if err := json.Unmarshal(res, &list); err != nil {
+		return fmt.Errorf("unexpected ListFlags response: %w", err)
+	}
+	for _, f := range list {
+		fmt.Fprintf(c.out, "%s %s %s\n", f.Code, f.Subject, f.Detail)
+	}
+	return nil
+}
+
+func (c *cli) finalizeEvaluation(args []string) error {
+	var tender, nonResp, endorsers string
+	if err := c.subFlags("finalize-evaluation", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&tender, "tender", "", "")
+		fs.StringVar(&nonResp, "non-responsive", "", "")
+		fs.StringVar(&endorsers, "endorsers", "", "")
+	}); err != nil {
+		return err
+	}
+	if tender == "" {
+		return usageError("finalize-evaluation: --tender is required")
+	}
+	sec, err := sealed.LoadSecret(c.secrets, tender, estimateBidder)
+	if err != nil {
+		return err
+	}
+	if sealed.EstimateCommitment(sec.TenderID, sec.Price, sec.Salt) != sec.Commitment {
+		return fmt.Errorf("the saved estimate secret for %s is inconsistent with its commitment; refusing to submit", tender)
+	}
+	listJSON, err := json.Marshal(splitList(nonResp))
+	if err != nil {
+		return err
+	}
+	orgs := splitList(endorsers)
+	l, err := c.d.connect(c.network, c.as)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	fnArgs := []string{tender, fmt.Sprint(sec.Price), sec.Salt, string(listJSON)}
+	var res []byte
+	if len(orgs) > 0 {
+		res, err = l.SubmitWithOrgs(orgs, "FinalizeEvaluation", fnArgs...)
+	} else {
+		res, err = l.Submit("FinalizeEvaluation", fnArgs...)
+	}
+	if err != nil {
+		return err
+	}
+	c.printResult(res)
+	return nil
+}
+
+// splitList splits a comma separated list, trimming blanks and dropping empty
+// items. It never returns nil, so it marshals to [] in JSON.
+func splitList(v string) []string {
+	out := []string{}
+	for _, item := range strings.Split(v, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
