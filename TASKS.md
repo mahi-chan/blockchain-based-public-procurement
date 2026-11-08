@@ -30,6 +30,7 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
 - Branch + PR per phase, code-reviewer + security-reviewer before merge; merging needs the user's OK
 
 ## In progress
+- LIVE RUN WORKS (2026-11-08): Docker usable via the docker group; Fabric 3.1.5 + CA 1.5.22 binaries from official release tarballs in ~/fabric/fabric-samples; images pulled. PR #6 (impl/live-mvp, head dd93e93): network up/channel/enroll verified live, Phase 3 deploy + smoke implemented (19/19 PASS incl. real-peer SBE enforcement and AWARD needing CAG/ACC), demo.sh DEMO COMPLETE twice on fresh networks. Security review APPROVE (BlockValidation ANY Writers is correct for BFT: peers verify 5-of-7 consenter signatures); code review APPROVE with fixes, all applied and re-run live. Awaiting the user's OK to merge.
 - Phase 5 MERGED (PR #4, 2026-11-08) after code + security reviews: 4-of-5 opening (no org may hold ≥ t shares), BPPA dealer, opening key anchored on chain via RegisterOpeningKey (BPPA REGISTRAR, write-once, key policy BPPA AND CAG; SubmitBid needs a registered key), docHash + registered-hash checks in bid seal/opening reveal, padded packages. Live checks still pending.
 - Phase 6 (oracle simulators + conflict-of-interest check), built offline on branch impl/phase-6-oracles (PR open, not merged).
   - Review status (PR #5): code review approve-with-changes and security review findings fixed (mutual TLS on oracles, `pcbd verify-attestation`, signed IBAS advice, IBAS retries); security re-review clean except an accidentally committed 20 MB oracle binary, now being removed with small hardening (serial reuse, dead-letter for poison events, docs). Merge needs the user's OK.
@@ -40,13 +41,13 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
   - Known limits: the chaincode does not verify the JWS (README limitation stays); a poison event that always fails (a chaincode rejection other than "APPROVED required") makes IBAS restart the stream at that block every 2 s until fixed; IBAS replays events from block 0 by default (safe because it checks the ledger status first; `--start-block` skips old ones); the oracle JWS key is its own file, not the Fabric enrolment key.
 
 ## Next
-- You: `sudo usermod -aG docker bot13` and re-login (Docker daemon refuses this user)
-- You: install Fabric 3.1.5 binaries, samples and images into ~/fabric (agent was blocked from running the external install script)
-- Then: Phase 3 deploy + smoke (Tasks 3.3–3.4: build CCaaS image, package, approvals from BPPA/CAG/ACC/BCC/LGED, commit with --signature-policy), `network.sh up/channel/enroll`, run `./scripts/demo.sh` twice; fix what the live run exposes
-- Phases 7–10 after the live MVP works
+- Merge PR #6, then run the live demo with PR #5 (oracles) and merge it if it passes
+- Phases 7–10 (dashboard, e2e tests incl. BFT fault tolerance, performance, docs + report fixes)
+- You: set .claude/test-cmd to the Go tests (currently `pytest -q tests/unit`, which doesn't exist here)
 - You: report submission (name / student ID / teacher name, check .docx ≤15 pages, zip chaincode/, send email)
 
 ## Open questions
+- CI template staged on main at 18:43 (CLAUDE.md, .github/workflows/ci.yml, .env.ci.example, .gitignore, .claude/test-cmd) is the Python template; this project is Go. `.claude/test-cmd` runs `pytest -q tests/unit`, which doesn't exist here, so the stop hook's test step fails. Needs a Go version (`cd chaincode && go test -buildvcs=false ./... && cd ../app && go test ./...`) — user's call.
 - Opening-key trust anchor (PR #4 security re-review): `RegisterOpeningKey`/`GetOpeningKey` added to the chaincode (BPPA registrar, write-once, key policy BPPA AND CAG, `SubmitBid` needs it). `AmendTender` can no longer change the opening key; the registered hash is the trust anchor. Needs the live deploy to take effect, and the plan/report should mention rule R1b (Phase 10).
 - Phase 10 report fix (do not edit report/ in a phase PR): report/sections/04-crypto.md lines 33 and 39 must say 4-of-5 ("any four can decrypt and three cannot; the PE's three shares fall short"). Decision: threshold 4-of-5 because with 3-of-5 the PE's three TOC members could open every bid alone (security review of PR #4); also docs/IMPLEMENTATION_PLAN.md Phase 5 and Global Constraints say 3-of-5.
 - Known limit (accepted, PR #4 review): no proof that a bid package encrypts the committed bid, so a bidder can upload a garbage package and get a last look before deciding to reveal. Mitigation: bid-security forfeiture for unrevealed bids; future work: verifiable encryption / NIZK. No chaincode change in Phase 5.

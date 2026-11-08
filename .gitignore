@@ -17,7 +17,13 @@ network/channel-artifacts/
 network/.env.local
 
 # agent worktrees and local Claude state
-.claude/
+.claude/*
+!.claude/test-cmd
+.env
+.env.*
+!.env.ci.example
+.claude/scope
+.claude/settings.local.json
 
 # Phase 6 oracle simulators: signing key, per-run TLS certificate, attestation log
 .pcbd-oracle/
