@@ -328,9 +328,12 @@ Orderer: &OrdererDefaults
     Admins:
       Type: Signature
       Rule: "OutOf(5, 'BPPAOrdererMSP.admin', 'BCCOrdererMSP.admin', 'CAGOrdererMSP.admin', 'ACCOrdererMSP.admin', 'CivilOrdererMSP.admin', 'BBOrdererMSP.admin', 'FinanceOrdererMSP.admin')"
+    # BFT peers ignore this policy: they verify each block against the consenter quorum of the ConsenterMapping
+    # (n=7, f=2, Q=5 signatures). Keep OrdererType BFT and all 7 consenters; with etcdraft, "ANY Writers" would
+    # accept a block signed by a single orderer.
     BlockValidation:
-      Type: ImplicitOrderer
-      Rule: SMARTBFT
+      Type: ImplicitMeta
+      Rule: "ANY Writers"
   Capabilities:
     <<: *OrdererCapabilities
   SmartBFT:

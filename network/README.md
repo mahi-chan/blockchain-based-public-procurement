@@ -20,7 +20,7 @@ bound to 127.0.0.1. Design and port/identity tables: `docs/IMPLEMENTATION_PLAN.m
 python3 tests/static_check.py   # offline checks (no Docker, no Fabric binaries needed; needs PyYAML)
 ```
 
-`deploy` and `smoke` are Phase 3 stubs. `source network/env.sh` gives `setPeerEnv <org> [user]`, `userMSP`, `osnList`.
+`./network.sh deploy [demo]` builds the CCaaS image (`demo` = 1 day = 5 s), packages it with mutual-TLS `connection.json` (private CA in `organizations/ccaas-tls/`, server cert SAN `procurechain-ccaas`), installs and approves on all 6 peers, commits with `--signature-policy "AND('BPPAMSP.peer','BCCMSP.peer')"` (committed by BPPA, CAG, ACC, BCC, LGED) and starts the `procurechain-ccaas` container; re-runs are idempotent. `./network.sh smoke` runs the peer-CLI checks (about 75 s), including key-level policy enforcement on real peers. `source network/env.sh` gives `setPeerEnv <org> [user]`, `userMSP`, `osnList`.
 
 ## Secrets and pins
 
@@ -46,7 +46,7 @@ The channel `Endorsement`/`LifecycleEndorsement` policy is `AND(BPPA, CAG, ACC, 
 eight organisations as in report 5.4 (the Civil observer and the peerless bb/finance cannot endorse). With one peer
 per org on the laptop, chaincode lifecycle changes need all five non-observer peer orgs online. Normal transactions
 follow the chaincode definition's own `--signature-policy` (BPPA AND BCC), so the channel default only applies to
-chaincodes deployed without one; Phase 3 `deploy` passes it explicitly. The report's production design runs 2
+chaincodes deployed without one; `deploy` passes it explicitly. The report's production design runs 2
 peers per org.
 
 ## IPFS (Kubo, Phase 5)
@@ -106,3 +106,11 @@ issued by the same organisation's TLS CA). Mutual TLS on orderer-to-orderer traf
 (osnadmin) endpoint, which accepts only the orderer organisation's Admin TLS client certificate. Peer gRPC is
 server-TLS only (clients authenticate with signed proposals); CouchDB is unpublished and credential-protected
 because Fabric's CouchDB client does not speak TLS.
+
+## Limitations (chaincode-as-a-service)
+
+One shared CCaaS client key sits in the chaincode package, so every peer operator who installs it can read it and
+impersonate the peers to the chaincode container. Production needs per-org packages with per-org client certificates.
+The CCaaS CA key is deleted after signing; re-running `deploy` reuses the existing certificates, and a full `down`/`up`
+cycle regenerates them.
+The CCaaS TLS certificates are valid for 3 years; after expiry run `down`/`up`, or delete `organizations/ccaas-tls/` and redeploy.

@@ -146,9 +146,11 @@ try:
           all({"Host", "Port", "MSPID", "Identity", "ClientTLSCert", "ServerTLSCert"} <= set(c) for c in cm))
     check("configtx: consenter hosts/MSPs in plan order",
           [(c["Host"], c["MSPID"]) for c in cm] == [(f"orderer.ord-{k}.pcbd.bd", ORD_MSP[k]) for k in ORD])
+    check("configtx: BFT with exactly 7 consenters (BlockValidation ANY Writers is only safe under BFT quorum n=7, f=2, Q=5)",
+          od["OrdererType"] == "BFT" and len(cm) == 7 and prof["Orderer"]["Policies"]["BlockValidation"]["Rule"] == "ANY Writers")
     check("configtx: SmartBFT section", "SmartBFT" in od)
-    check("configtx: BlockValidation ImplicitOrderer SMARTBFT",
-          od["Policies"]["BlockValidation"] == {"Type": "ImplicitOrderer", "Rule": "SMARTBFT"})
+    check("configtx: BlockValidation ImplicitMeta ANY Writers (Fabric 3.1.5 configtxgen rejects ImplicitOrderer)",
+          od["Policies"]["BlockValidation"] == {"Type": "ImplicitMeta", "Rule": "ANY Writers"})
     check("configtx: orderer Admins = OutOf(5, 7 orderer admins)",
           od["Policies"]["Admins"]["Rule"] == "OutOf(5, " + ", ".join(f"'{ORD_MSP[k]}.admin'" for k in ORD) + ")",
           od["Policies"]["Admins"]["Rule"])
@@ -264,10 +266,22 @@ if os.path.exists(nsh):
     txt = open(nsh).read()
     for sub in ["up", "channel", "enroll", "deploy", "smoke", "down"]:
         check(f"network.sh handles '{sub}'", re.search(rf"^\s*{sub}\)", txt, re.M) is not None)
-    r = run(["bash", nsh, "deploy"])
-    check("network.sh deploy is a Phase 3 stub (exit != 0)", r.returncode != 0 and "not implemented yet (Phase 3)" in r.stdout + r.stderr)
-    r = run(["bash", nsh, "smoke"])
-    check("network.sh smoke is a Phase 3 stub (exit != 0)", r.returncode != 0 and "not implemented yet (Phase 3)" in r.stdout + r.stderr)
+    check("network.sh deploy/smoke call scripts/deploy-cc.sh and scripts/smoke.sh",
+          "scripts/deploy-cc.sh" in txt and "scripts/smoke.sh" in txt and "not implemented" not in txt)
+    dsh = open(os.path.join(NET, "scripts", "deploy-cc.sh")).read()
+    ssh = open(os.path.join(NET, "scripts", "smoke.sh")).read()
+    check("deploy-cc.sh: signature policy BPPA AND BCC, sequence 1, version 1.0",
+          "AND('BPPAMSP.peer','BCCMSP.peer')" in dsh and "CC_SEQUENCE=1" in dsh and "CC_VERSION=1.0" in dsh)
+    check("deploy-cc.sh: mutual TLS connection.json, SAN procurechain-ccaas, demo build tag",
+          "client_auth_required=true" in dsh and "subjectAltName=DNS:procurechain-ccaas" in dsh and "GO_TAGS=demotime" in dsh)
+    check("deploy-cc.sh: all 6 peers install and approve, 5 lifecycle orgs commit",
+          'for k in "${PEER_ORGS[@]}"' in dsh and "APPROVERS=(bppa cag acc bcc lged)" in dsh)
+    check("smoke.sh: checks TENDER and AWARD key-level policies on real peers",
+          ssh.count("ENDORSEMENT_POLICY_FAILURE") >= 3 and "award-accept-cag" in ssh and "sbe-reject-no-bppa" in ssh)
+    cc = yaml.safe_load(open(os.path.join(NET, "compose", "compose-cc.yaml")))["services"]["procurechain-ccaas"]
+    check("compose-cc: pcbd network only, no published port, TLS env, read-only, cap_drop ALL",
+          cc["networks"] == ["pcbd"] and "ports" not in cc and cc["read_only"] is True and cc["cap_drop"] == ["ALL"]
+          and {"CHAINCODE_TLS_KEY_FILE", "CHAINCODE_TLS_CERT_FILE", "CHAINCODE_CLIENT_CA_FILE", "CHAINCODE_ID"} <= set(cc["environment"]))
     r = run(["bash", nsh, "bogus"])
     check("network.sh unknown subcommand prints usage, exit 1", r.returncode == 1 and "usage" in (r.stdout + r.stderr).lower())
 
@@ -306,10 +320,13 @@ for f in ["compose-net.yaml", "compose-ca.yaml"]:
     for name, sv in yaml.safe_load(open(os.path.join(NET, "compose", f)))["services"].items():
         if name.startswith("couchdb"):
             continue
-        t = sv["healthcheck"]["test"][-1]
-        check(f"healthcheck {name}: if wget/else nc form, no '|| nc' fallback",
-              t.startswith("if command -v wget >/dev/null 2>&1; then wget ") and "; else nc -z 127.0.0.1 " in t
-              and t.endswith("; fi") and "|| nc" not in t, t)
+        t = sv["healthcheck"]["test"]
+        if name.startswith("ca."):
+            ok = (t[:3] == ["CMD", "fabric-ca-client", "getcainfo"] and "https://127.0.0.1:7054" in t
+                  and "--tls.certfiles" in t and "-H" in t)
+        else:
+            ok = t[:3] == ["CMD", "bash", "-c"] and t[3] == "exec 3<>/dev/tcp/127.0.0.1/9443"
+        check(f"healthcheck {name}: no wget/nc (images lack them): bash /dev/tcp (node) or getcainfo (CA)", ok, str(t))
 
 # render the real crypto.sh CA-config heredoc and compare with the compose mount targets
 with tempfile.TemporaryDirectory() as td:
@@ -372,10 +389,9 @@ if os.path.exists(ipfs_p):
           sv.get("restart") == "unless-stopped" and "mem_limit" in sv and "no-new-privileges:true" in sv.get("security_opt", [])
           and sv.get("cap_drop") == ["ALL"])
     check("compose-ipfs: data in named volume ipfs-data", sv.get("volumes") == ["ipfs-data:/data/ipfs"])
-    t = sv["healthcheck"]["test"][-1]
-    check("compose-ipfs healthcheck: if wget/else nc form (POST to the RPC)",
-          t.startswith("if command -v wget >/dev/null 2>&1; then wget ") and "--post-data" in t and "/api/v0/version" in t
-          and "; else nc -z 127.0.0.1 5001; fi" in t and t.endswith("; fi") and "|| nc" not in t, t)
+    t = sv["healthcheck"]["test"]
+    check("compose-ipfs healthcheck: ipfs id against the local API (image has no wget/nc)",
+          t == ["CMD", "ipfs", "--api", "/ip4/127.0.0.1/tcp/5001", "id"], str(t))
     check("compose-ipfs: no credentials", not re.search(r"password|secret|swarm\.key", itxt, re.I))
 check("versions.env KUBO_VERSION is an exact v-prefixed tag", re.fullmatch(r"v\d+\.\d+\.\d+", env.get("KUBO_VERSION", "")) is not None)
 check("network.sh up starts compose-ipfs.yaml and waits for health", re.search(r"compose compose-ipfs\.yaml up -d --wait", nsh_txt) is not None)

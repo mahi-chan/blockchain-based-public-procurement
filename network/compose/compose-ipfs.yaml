@@ -43,7 +43,7 @@ services:
     networks:
       - ipfs
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget -q -O /dev/null --post-data=ping http://127.0.0.1:5001/api/v0/version; else nc -z 127.0.0.1 5001; fi"]
+      test: ["CMD", "ipfs", "--api", "/ip4/127.0.0.1/tcp/5001", "id"]
       interval: 15s
       timeout: 5s
       retries: 6

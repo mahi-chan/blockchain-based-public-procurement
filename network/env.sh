@@ -72,6 +72,7 @@ setPeerEnv() {
   [ -n "${PEER_PORT[$org]:-}" ] || via=bppa # client-only orgs go through the BPPA peer
   d=$(orgDomain "$org")
   export FABRIC_CFG_PATH="$FABRIC_SAMPLES/config"
+  export FABRIC_LOGGING_SPEC="${FABRIC_LOGGING_SPEC:-error}" # the CLI logs every gRPC event at INFO otherwise
   export CORE_PEER_LOCALMSPID="${ORG_MSP[$org]}"
   export CORE_PEER_ADDRESS="localhost:${PEER_PORT[$via]}"
   export CORE_PEER_TLS_ENABLED=true

@@ -1,16 +1,25 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/hyperledger/fabric-chaincode-go/v2/pkg/statebased"
 	"github.com/hyperledger/fabric-contract-api-go/v2/contractapi"
+	mspproto "github.com/hyperledger/fabric-protos-go-apiv2/msp"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -948,5 +957,48 @@ func TestEvaluationPropagatesBidderLoadErrors(t *testing.T) {
 	e.ok(e.evaluate("T1", nil))
 	if e.tender("T1").Status != StFailed {
 		t.Fatal("expected FAILED with unknown bidder")
+	}
+}
+
+// invokeStub lets the contractapi dispatcher call a function against the in-memory state.
+type invokeStub struct {
+	*fakeStub
+	fn   string
+	args []string
+}
+
+func (s *invokeStub) GetFunctionAndParameters() (string, []string) { return s.fn, s.args }
+
+// GetCreator returns a serialized identity with a throwaway self-signed certificate (cid.New parses it).
+func (s *invokeStub) GetCreator() ([]byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "u"}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	return proto.Marshal(&mspproto.SerializedIdentity{Mspid: MSPBPPA, IdBytes: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})})
+}
+
+// A real peer validates every return value against the schema contractapi derives from the Go type, and the
+// unit tests call the methods directly, so they never saw a `json:"-"` field being demanded as "required"
+// (live smoke test: GetTender failed with "Cycle is required").
+func TestGetTenderReturnValueMatchesContractSchema(t *testing.T) {
+	e := newEnv(t)
+	e.publish("T1", 1)
+	cc, err := contractapi.NewChaincode(&ProcureContract{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := cc.Invoke(&invokeStub{fakeStub: e.stub, fn: "GetTender", args: []string{"T1"}})
+	if resp.Status != 200 {
+		t.Fatalf("GetTender through the contractapi dispatcher: status %d %s", resp.Status, resp.Message)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(resp.Payload, &got); err != nil || got["tenderID"] != "T1" {
+		t.Fatalf("bad payload %s: %v", resp.Payload, err)
 	}
 }
