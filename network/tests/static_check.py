@@ -393,6 +393,9 @@ check("demo.sh uses the Phase 5 commands (keygen, tender doc, bid seal/submit, o
 check("demo.sh runs the dealer as a neutral org, not the PE", re.search(r"pc (bppa/registrar1|cag/auditor1) opening keygen", dtxt) is not None
       and "lged/pe1 opening keygen" not in dtxt)
 check("demo.sh uses threshold 4 and --doc-cid", "--threshold 4" in dtxt and "--doc-cid" in dtxt)
+check("demo.sh registers the opening key and has the negative steps",
+      "opening register --tender DEMO-A" in dtxt and "no opening key is registered" in dtxt
+      and "differs from the opening key registered on chain" in dtxt)
 check("demo.sh keeps set -euo pipefail", "set -euo pipefail" in dtxt)
 
 print(f"\n{passed} passed, {len(failures)} failed")

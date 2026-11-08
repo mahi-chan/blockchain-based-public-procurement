@@ -32,6 +32,7 @@ const (
 	objSeal      = "SEAL"
 	objComplaint = "COMPLAINT"
 	objAward     = "AWARD"
+	objOpenKey   = "OPENINGKEY"
 	objFlag      = "FLAG"
 	objMilestone = "MILESTONE"
 )
@@ -702,6 +703,12 @@ func (c *ProcureContract) SubmitBid(ctx contractapi.TransactionContextInterface,
 	if ts >= t.ClosingAt {
 		return fmt.Errorf("tender is closed for bids (closingAt reached)")
 	}
+	var ok OpeningKey
+	if found, err := getObj(stub, &ok, objOpenKey, tenderID); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("no opening key is registered for tender %s: bids cannot be sealed to an unregistered key", tenderID)
+	}
 	b := Bid{TenderID: tenderID, BidderID: a.BidderID}
 	if found, err := getObj(stub, &b, objBid, tenderID, a.BidderID); err != nil {
 		return err
@@ -716,6 +723,60 @@ func (c *ProcureContract) SubmitBid(ctx contractapi.TransactionContextInterface,
 		return err
 	}
 	return emit(ctx, EvtBidCommitted, map[string]any{"tenderID": tenderID, "bidderID": a.BidderID, "commitment": commitment})
+}
+
+// RegisterOpeningKey (R1b) anchors the SHA-256 of the tender's opening public key on the ledger.
+// Caller: REGISTRAR at BPPAMSP (the dealer organisation, not the procuring entity). The tender must be
+// PUBLISHED, and the registration is write-once: AmendTender cannot change it and the key-level policy
+// (BPPAMSP AND CAGMSP) keeps the PE from rewriting it. Bidders and the opening committee compare the key
+// in the tender document against this hash, so a PE cannot substitute a key it generated itself.
+func (c *ProcureContract) RegisterOpeningKey(ctx contractapi.TransactionContextInterface, tenderID, pubKeySHA256 string) error {
+	a, err := requireRole(ctx, RoleRegistrar, MSPBPPA)
+	if err != nil {
+		return err
+	}
+	if err := checkHex64("pubKeySHA256", pubKeySHA256); err != nil {
+		return err
+	}
+	stub := ctx.GetStub()
+	t, err := loadTender(stub, tenderID)
+	if err != nil {
+		return err
+	}
+	if err := requireStatus(t, StPublished); err != nil {
+		return err
+	}
+	var existing OpeningKey
+	if found, err := getObj(stub, &existing, objOpenKey, tenderID); err != nil {
+		return err
+	} else if found {
+		return fmt.Errorf("opening key of tender %s is already registered and cannot be changed", tenderID)
+	}
+	ts, err := now(ctx)
+	if err != nil {
+		return err
+	}
+	k := OpeningKey{DocType: objOpenKey, TenderID: tenderID, SHA256: pubKeySHA256, RegisteredBy: a.ID, RegisteredAt: ts}
+	if err := putObj(stub, k, objOpenKey, tenderID); err != nil {
+		return err
+	}
+	if err := setOrgsPolicy(stub, objOpenKey, []string{tenderID}, MSPBPPA, MSPCAG); err != nil {
+		return err
+	}
+	return emit(ctx, EvtOpeningKeyRegistered, map[string]any{"tenderID": tenderID, "sha256": pubKeySHA256})
+}
+
+// GetOpeningKey returns the registered opening key hash of a tender.
+func (c *ProcureContract) GetOpeningKey(ctx contractapi.TransactionContextInterface, tenderID string) (*OpeningKey, error) {
+	var k OpeningKey
+	ok, err := getObj(ctx.GetStub(), &k, objOpenKey, tenderID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("no opening key registered for tender %s", tenderID)
+	}
+	return &k, nil
 }
 
 // RecordBidSecurity (R4) records a verified bid guarantee. Caller: ORACLE_BANK at BankOracleMSP.

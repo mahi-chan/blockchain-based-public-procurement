@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"pcbd/internal/opening"
 	"pcbd/internal/sealed"
 )
 
@@ -69,7 +70,26 @@ func keygen(t *testing.T, h *harness, tender string) string {
 		}
 	}
 	setStatus(h, "PUBLISHED")
+	setRegisteredKey(t, h, filepath.Join(out, "public.json"))
 	return out
+}
+
+// setRegisteredKey makes the fake chain hold the registered hash of the given public.json.
+func setRegisteredKey(t *testing.T, h *harness, pubFile string) {
+	t.Helper()
+	b, err := os.ReadFile(pubFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := opening.ParsePublicKey(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := opening.KeyHash(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ledger.results["GetOpeningKey"] = fmt.Sprintf(`{"sha256":%q}`, hash)
 }
 
 // setStatus makes the fake chain report the tender in the given status, with the published docHash.
@@ -745,16 +765,6 @@ func TestBidSealRefusesDocumentThatDoesNotMatchChainHash(t *testing.T) {
 	}
 }
 
-func TestBidSealRefusesPubDifferentFromPublishedKey(t *testing.T) {
-	h := newSealedHarness(t)
-	keygen(t, h, "T1")
-	other := filepath.Join(keygen(t, newSealedHarness(t), "T1"), "public.json") // a different key for the same tender
-	code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "5", "--pub", other, "--doc-cid", h.docCID)
-	if code != 1 || !strings.Contains(se, "differs from the opening key in the published tender document") {
-		t.Fatalf("%d %s", code, se)
-	}
-}
-
 func TestBidSealUsesKeyFromDocumentWithoutPub(t *testing.T) {
 	h := newSealedHarness(t)
 	keygen(t, h, "T1")
@@ -779,5 +789,76 @@ func TestOpeningRevealRefusesUnauthenticatedKey(t *testing.T) {
 	}
 	if len(submits(f.h, "RevealBid")) != 0 {
 		t.Fatal("revealed with an unauthenticated key")
+	}
+}
+
+func TestKeygenPrintedHashIsTheRegisteredHash(t *testing.T) {
+	h := newSealedHarness(t)
+	out := filepath.Join(t.TempDir(), "o")
+	code, so, se := h.run("opening", "keygen", "--tender", "T1", "--holders", holderList, "--out", out)
+	if code != 0 {
+		t.Fatal(se)
+	}
+	printed := strings.TrimSpace(so[strings.Index(so, "sha256=")+len("sha256="):])
+	raw, _ := os.ReadFile(filepath.Join(out, "public.json"))
+	sum := sha256.Sum256(raw) // the exact file bytes
+	if printed != hex.EncodeToString(sum[:]) {
+		t.Fatalf("printed %s, sha256(file bytes) %x", printed, sum)
+	}
+	code, so, se = h.run("--as", "bppa/registrar1", "opening", "register", "--tender", "T1", "--pub", filepath.Join(out, "public.json"))
+	if code != 0 || !strings.Contains(so, printed) {
+		t.Fatalf("%d %s %s", code, so, se)
+	}
+	c := h.ledger.calls[len(h.ledger.calls)-1]
+	if !c.submit || c.fn != "RegisterOpeningKey" || strings.Join(c.args, ",") != "T1,"+printed {
+		t.Fatalf("call %+v", c)
+	}
+	if code, _, _ := h.run("--as", "bppa/registrar1", "opening", "register", "--tender", "T2", "--pub", filepath.Join(out, "public.json")); code != 1 {
+		t.Error("registering a key under another tender must fail")
+	}
+	if code, _, _ := h.run("--as", "bppa/registrar1", "opening", "register", "--tender", "T1"); code != 2 {
+		t.Error("missing --pub must be a usage error")
+	}
+}
+
+func TestBidSealRefusesKeyThatIsNotTheRegisteredOne(t *testing.T) {
+	// A malicious PE publishes a document with its own key: the doc hash matches the chain's docHash,
+	// but BPPA registered a different key.
+	h := newSealedHarness(t)
+	keygen(t, h, "T1")
+	h.ledger.results["GetOpeningKey"] = `{"sha256":"` + strings.Repeat("a", 64) + `"}`
+	code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "5", "--doc-cid", h.docCID)
+	if code != 1 || !strings.Contains(se, "not the key registered on chain") {
+		t.Fatalf("%d %s", code, se)
+	}
+	if ok, _ := sealed.SecretExists(h.secrets, "T1", "B001"); ok {
+		t.Error("secret saved for an unregistered key")
+	}
+	h.ledger.errs["GetOpeningKey"] = errors.New("no opening key registered")
+	if code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "5", "--doc-cid", h.docCID); code != 1 || !strings.Contains(se, "no registered opening key") {
+		t.Fatalf("%d %s", code, se)
+	}
+}
+
+func TestBidSealRefusesPubNotMatchingRegisteredHash(t *testing.T) {
+	h := newSealedHarness(t)
+	keygen(t, h, "T1")
+	other := filepath.Join(keygen(t, newSealedHarness(t), "T1"), "public.json")
+	code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "5", "--pub", other, "--doc-cid", h.docCID)
+	if code != 1 || !strings.Contains(se, "differs from the opening key registered on chain") {
+		t.Fatalf("%d %s", code, se)
+	}
+}
+
+func TestOpeningRevealRefusesUnregisteredKey(t *testing.T) {
+	f := newOpened(t, "OPENED")
+	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
+	f.h.ledger.results["GetOpeningKey"] = `{"sha256":"` + strings.Repeat("b", 64) + `"}`
+	code, _, se := f.reveal("--partials", partials)
+	if code != 1 || !strings.Contains(se, "not the key registered on chain") {
+		t.Fatalf("%d %s", code, se)
+	}
+	if len(submits(f.h, "RevealBid")) != 0 {
+		t.Fatal("revealed with an unregistered key")
 	}
 }

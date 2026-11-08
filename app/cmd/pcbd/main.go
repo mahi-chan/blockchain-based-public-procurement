@@ -110,9 +110,12 @@ Sealed bids and 4-of-5 threshold opening:
                            build tender.json, add it to IPFS, print docHash=<sha256> and cid=<cid>; needs no --as
   bid seal --tender T --price P --doc-cid CID [--pub FILE] [--force]
                            encrypt the bid to the opening key from the tender document (its SHA-256 must
-                           equal the on-chain docHash; --pub must match it), add the package to IPFS, save the
+                           equal the on-chain docHash and the key the on-chain registered hash; --pub must match), add the package to IPFS, save the
                            secret; refuses to replace an existing secret without --force
   bid submit --tender T    SubmitBid from the saved secret (commitment and package CID)
+  opening register --tender T --pub FILE
+                           anchor the SHA-256 of public.json on chain (RegisterOpeningKey; run as bppa/registrar1
+                           after the tender is published); bids and reveals trust only this registered hash
   opening partial --tender T --bidder B --share FILE
                            print this holder's partial decryption; refused unless the tender is OPENED on chain
   opening reveal --tender T --bidder B --doc-cid CID [--pub FILE] --partials F1,F2,F3,F4 [--dry-run]

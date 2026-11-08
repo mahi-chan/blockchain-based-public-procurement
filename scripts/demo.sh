@@ -79,7 +79,7 @@ docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon (is it runn
 peer version >/dev/null 2>&1 || die "'peer version' failed; install the Fabric binaries (Phase 0)"
 [ -x "$NET/network.sh" ] || die "$NET/network.sh is missing or not executable (Phases 1-3 not applied?)"
 (cd app && go build -o bin/pcbd ./cmd/pcbd)
-rm -rf "$PCBD_SECRETS" "$SHARES"
+rm -rf "$PCBD_SECRETS" "$SHARES" "$ROOT/opening-shares/DEMO-B"
 TMPD=$(mktemp -d)
 echo "    pcbd built, old bid secrets and opening shares cleared"
 
@@ -155,6 +155,19 @@ echo "    tender document in IPFS: $(sed -n 's/^cid=//p' <<<"$doc_out"), docHash
 say "LGED publishes tender DEMO-A (RFQ, estimate committed, bid security 10000, min 3 bidders, docHash binds the opening key)"
 publish DEMO-A 1000000 "$DOC_HASH_A"
 CLOSE_A=$LAST_CLOSING
+say "BPPA registrar anchors the SHA-256 of the DEMO-A opening key on chain (the PE cannot change or swap it)"
+reg_out=$(pc bppa/registrar1 opening register --tender DEMO-A --pub "$PUB_A")
+echo "    $reg_out"
+key_hash_chain=$(pc civil/public query GetOpeningKey DEMO-A | jq -r .sha256)
+expect "$reg_out" "registered opening key sha256=$key_hash_chain" "registered opening key hash on chain"
+say "A public.json that is not the registered key is refused by bid seal (a PE-made key cannot receive bids)"
+pc bppa/registrar1 opening keygen --tender DEMO-A --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag \
+  --threshold 4 --out "$TMPD/rogue" >/dev/null 2>&1
+if rogue=$(pc bppa/bidder5 bid seal --tender DEMO-A --price 1 --pub "$TMPD/rogue/public.json" --doc-cid "$DOC_CID_A" 2>&1); then die "bid seal accepted an unregistered key"; fi
+case "$rogue" in
+  *"differs from the opening key registered on chain"*) echo "    ok: $rogue" ;;
+  *) die "unexpected message for an unregistered key: $rogue" ;;
+esac
 say "Five bidders submit sealed bids to DEMO-A (encrypted packages in IPFS, only commitments and CIDs on chain)"
 sealed_bid DEMO-A bppa/bidder1 950000
 COMMIT_B001=$LAST_COMMIT
@@ -177,6 +190,16 @@ done
 say "LGED publishes tender DEMO-B; only B001 bids"
 publish DEMO-B 500000
 CLOSE_B=$LAST_CLOSING
+say "SubmitBid on DEMO-B is refused while no opening key is registered for it"
+nokey_commit=$(sha "no-key-probe") # throwaway commitment: no local secret is created
+if nokey=$(pc bppa/bidder1 invoke SubmitBid DEMO-B "$nokey_commit" "ipfs://demo/DEMO-B/bidder1" 2>&1); then die "SubmitBid without an opening key was accepted"; fi
+case "$nokey" in
+  *"no opening key is registered"*) echo "    ok: $nokey" ;;
+  *) die "unexpected message for SubmitBid without a key: $nokey" ;;
+esac
+pc bppa/registrar1 opening keygen --tender DEMO-B --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag \
+  --threshold 4 --out "$ROOT/opening-shares/DEMO-B" >/dev/null 2>&1
+pc bppa/registrar1 opening register --tender DEMO-B --pub "$ROOT/opening-shares/DEMO-B/public.json" >/dev/null
 bid DEMO-B bppa/bidder1 480000
 
 say "Waiting for the bid deadline, then closing both tenders (anyone may close)"

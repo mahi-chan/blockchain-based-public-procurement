@@ -1,6 +1,7 @@
 package opening
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -184,10 +185,10 @@ func TestGenerateRejectsBadInput(t *testing.T) {
 	if _, _, err := Generate("", holders, 4); err == nil {
 		t.Error("empty tender ID must fail")
 	}
-	if _, _, err := Generate("T-1", []string{"a", "b", "a"}, 2); err == nil {
+	if _, _, err := Generate("T-1", []string{"bppa/a", "cag/b", "bppa/a"}, 2); err == nil {
 		t.Error("duplicate holders must fail")
 	}
-	if _, _, err := Generate("T-1", []string{"a", "", "c"}, 2); err == nil {
+	if _, _, err := Generate("T-1", []string{"bppa/a", "", "acc/c"}, 2); err == nil {
 		t.Error("empty holder must fail")
 	}
 }
@@ -326,5 +327,62 @@ func TestParseShareBoundsIndex(t *testing.T) {
 	b, _ := json.Marshal(s)
 	if _, err := ParseShare(b); err == nil {
 		t.Error("out-of-range index accepted")
+	}
+}
+
+func TestHolderValidation(t *testing.T) {
+	for _, bad := range []string{"LGED/toc1", "lged /toc1", "lged/ toc1", "toc1", "nowhere/toc1", "lged/", "/toc1", "lged/toc1 ", "lged/TOC1", "lged/toc1/x", "lged\\toc1", "lged/../x"} {
+		if err := ValidateHolder(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+		hs := []string{bad, "bppa/toc-bppa", "cag/toc-cag"}
+		if _, _, err := Generate("T", hs, 2); err == nil {
+			t.Errorf("Generate accepted holder %q", bad)
+		}
+	}
+	for _, good := range holders {
+		if err := ValidateHolder(good); err != nil {
+			t.Errorf("%q refused: %v", good, err)
+		}
+	}
+}
+
+func TestParsePublicKeyAndCombineValidateHolders(t *testing.T) {
+	pub, shares, k, _ := setup(t)
+	bad := pub
+	bad.Holders = append([]string(nil), pub.Holders...)
+	bad.Holders[0] = "LGED/toc1"
+	b, _ := json.Marshal(bad)
+	if _, err := ParsePublicKey(b); err == nil {
+		t.Error("ParsePublicKey accepted an aliased holder")
+	}
+	ps := partials(t, shares, k, 0, 1, 2, 3)
+	ps[0].Holder = "lged /toc1"
+	if _, err := Combine(pub, k, ps); err == nil || !strings.Contains(err.Error(), "must look like") {
+		t.Errorf("Combine accepted an aliased holder: %v", err)
+	}
+}
+
+func TestKeyHashIsStableAndMatchesCanonicalBytes(t *testing.T) {
+	pub, _, _ := Generate("T-1", holders, 4)
+	h1, err := KeyHash(pub)
+	if err != nil || len(h1) != 64 {
+		t.Fatal(h1, err)
+	}
+	// survives a compact-JSON round trip (as embedded in the tender document)
+	compact, _ := json.Marshal(pub)
+	back, err := ParsePublicKey(compact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, _ := KeyHash(back)
+	cb, _ := CanonicalBytes(pub)
+	sum := sha256.Sum256(cb)
+	if h1 != h2 || h1 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("hash not canonical: %s %s", h1, h2)
+	}
+	pub.Pub = pub.Pub[:62] + "00"
+	if h3, _ := KeyHash(pub); h3 == h1 {
+		t.Fatal("different key, same hash")
 	}
 }

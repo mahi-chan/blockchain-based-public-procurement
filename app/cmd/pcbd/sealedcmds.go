@@ -9,10 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
-	"pcbd/internal/fabric"
 	"pcbd/internal/opening"
 	"pcbd/internal/sealed"
 )
@@ -25,19 +23,12 @@ func offline(cmd string, args []string) bool {
 	return (cmd == "opening" && args[0] == "keygen") || (cmd == "tender" && args[0] == "doc")
 }
 
-// holderRe is org/user with characters that are safe in a file name.
-var holderRe = regexp.MustCompile(`^([a-z]+)/([A-Za-z0-9][A-Za-z0-9._-]*)$`)
-
 func holderFile(h string) string { return strings.Replace(h, "/", "-", 1) + ".share.json" }
 
 func checkHolders(holders []string) error {
 	for _, h := range holders {
-		m := holderRe.FindStringSubmatch(h)
-		if m == nil {
-			return usageError(fmt.Sprintf("holder %q must look like org/user, e.g. lged/toc1", h))
-		}
-		if _, ok := fabric.Orgs[m[1]]; !ok {
-			return usageError(fmt.Sprintf("holder %q: unknown organisation %q", h, m[1]))
+		if err := opening.ValidateHolder(h); err != nil {
+			return usageError(err.Error())
 		}
 	}
 	return nil
@@ -45,7 +36,7 @@ func checkHolders(holders []string) error {
 
 func (c *cli) opening(args []string) error {
 	if len(args) == 0 {
-		return usageError("opening needs a subcommand: keygen, partial or reveal")
+		return usageError("opening needs a subcommand: keygen, register, partial or reveal")
 	}
 	switch args[0] {
 	case "keygen":
@@ -54,6 +45,8 @@ func (c *cli) opening(args []string) error {
 		return c.openingPartial(args[1:])
 	case "reveal":
 		return c.openingReveal(args[1:])
+	case "register":
+		return c.openingRegister(args[1:])
 	}
 	return usageError(fmt.Sprintf("unknown opening subcommand %q", args[0]))
 }
@@ -76,6 +69,42 @@ func (c *cli) bid(args []string) error {
 		return c.bidSubmit(args[1:])
 	}
 	return usageError(fmt.Sprintf("unknown bid subcommand %q", args[0]))
+}
+
+// openingRegister anchors the SHA-256 of public.json on chain (RegisterOpeningKey,
+// run by the BPPA registrar, the dealer organisation).
+func (c *cli) openingRegister(args []string) error {
+	var tender, pubFile string
+	if err := c.subFlags("opening register", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&tender, "tender", "", "")
+		fs.StringVar(&pubFile, "pub", "", "")
+	}); err != nil {
+		return err
+	}
+	if tender == "" || pubFile == "" {
+		return usageError("opening register: --tender and --pub are required")
+	}
+	pub, err := readPublicKey(pubFile)
+	if err != nil {
+		return err
+	}
+	if pub.TenderID != tender {
+		return fmt.Errorf("%s is the opening key of tender %q, not %q", pubFile, pub.TenderID, tender)
+	}
+	h, err := opening.KeyHash(pub)
+	if err != nil {
+		return err
+	}
+	l, err := c.d.connect(c.network, c.as)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	if _, err := l.Submit("RegisterOpeningKey", tender, h); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "registered opening key sha256=%s\n", h)
+	return nil
 }
 
 func (c *cli) openingKeygen(args []string) error {
@@ -105,7 +134,7 @@ func (c *cli) openingKeygen(args []string) error {
 	if err != nil {
 		return usageError("opening keygen: " + err.Error())
 	}
-	pj, err := json.MarshalIndent(pub, "", "  ")
+	pj, err := opening.CanonicalBytes(pub)
 	if err != nil {
 		return err
 	}
@@ -132,8 +161,11 @@ func (c *cli) openingKeygen(args []string) error {
 	if err := sealed.WritePrivateFile(out, "public.json", pj, force); err != nil {
 		return err
 	}
-	sum := sha256.Sum256(pj)
-	fmt.Fprintf(c.out, "wrote public.json and %d shares (%d-of-%d) to %s\npublic.json sha256=%s\n", len(shares), pub.Threshold, pub.N, out, hex.EncodeToString(sum[:]))
+	keyHash, err := opening.KeyHash(pub)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "wrote public.json and %d shares (%d-of-%d) to %s\npublic.json sha256=%s\n", len(shares), pub.Threshold, pub.N, out, keyHash)
 	fmt.Fprintln(c.err, "NOTE: this machine now holds every share (dealer split). Run it on a neutral organisation's machine, not the procuring entity's. Hand each <org>-<user>.share.json to its holder over a protected channel, give public.json to the PE for the tender document, then shred your copies (shred -u). DKG removes this step (plan Task 11.5).")
 	return nil
 }
@@ -219,14 +251,31 @@ func (c *cli) trustedKey(l ledger, tender, docCID, pubFile string) (opening.Publ
 	if pub.TenderID != tender {
 		return zero, fmt.Errorf("the opening key in the tender document is for tender %q, not %q", pub.TenderID, tender)
 	}
+	// The authority is the BPPA registration, not the PE-written document.
+	registered, err := l.Evaluate("GetOpeningKey", tender)
+	if err != nil {
+		return zero, fmt.Errorf("no registered opening key for tender %s: %w", tender, err)
+	}
+	var rk struct {
+		SHA256 string `json:"sha256"`
+	}
+	if err := json.Unmarshal(registered, &rk); err != nil || rk.SHA256 == "" {
+		return zero, fmt.Errorf("unexpected GetOpeningKey response for %s", tender)
+	}
+	got, err := opening.KeyHash(pub)
+	if err != nil {
+		return zero, err
+	}
+	if got != rk.SHA256 {
+		return zero, fmt.Errorf("the opening key in the tender document (sha256 %s) is not the key registered on chain by BPPA (%s); refusing it", got, rk.SHA256)
+	}
 	if pubFile != "" {
 		local, err := readPublicKey(pubFile)
 		if err != nil {
 			return zero, err
 		}
-		lj, _ := json.Marshal(local)
-		if !bytes.Equal(lj, kj) {
-			return zero, fmt.Errorf("%s differs from the opening key in the published tender document", pubFile)
+		if lh, err := opening.KeyHash(local); err != nil || lh != rk.SHA256 {
+			return zero, fmt.Errorf("%s differs from the opening key registered on chain", pubFile)
 		}
 	}
 	return pub, nil

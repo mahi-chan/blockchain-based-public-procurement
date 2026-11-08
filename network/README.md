@@ -75,8 +75,16 @@ and tender documents are added there by `pcbd` (`PCBD_IPFS_API` overrides the ad
   SHA-256) plus one `<org>-<user>.share.json` per holder, all 0600 in a 0700 directory. Hand each share to its holder
   over a protected channel, give `public.json` to the PE for `pcbd tender doc`, then shred the dealer's copies
   (`shred -u opening-shares/<tender>/*`). A DKG (plan Task 11.5) removes the dealer.
-- Key authenticity: `bid seal` and `opening reveal` take `--doc-cid`, fetch the tender document from IPFS, check its
-  SHA-256 against the `docHash` on chain and use the opening key inside it (`--pub` must be identical).
+- Key authenticity: the trust anchor is the hash BPPA registers on chain, not the PE-written tender document. After
+  publication the BPPA registrar runs `pcbd opening register --tender T --pub public.json`
+  (`RegisterOpeningKey`; write-once, key policy BPPA AND CAG, so the PE cannot change it and `AmendTender` cannot
+  touch it). `SubmitBid` is rejected until a key is registered. `bid seal` and `opening reveal` take `--doc-cid`,
+  fetch the tender document, check its SHA-256 against the on-chain `docHash`, take the key inside it and require
+  its hash to equal the registered one (`--pub`, if given, must match too).
+- Canonical form: the hash is SHA-256 of `opening.CanonicalBytes`, i.e. the indented JSON of the public key
+  struct in field order, which is exactly the bytes `keygen` writes to `public.json` and the hash it prints. The key
+  embedded in the tender document is parsed and re-encoded to the same bytes, so whitespace in the document does not
+  matter. Holder names must be lowercase `org/user` with a known org (no case or whitespace aliases).
 - Known limit, accepted: nothing proves that an uploaded package encrypts the committed price. A bidder could commit
   honestly but upload a garbage package, so the committee cannot decrypt and the bidder decides whether to reveal
   (last look). Mitigation: the bid-security forfeiture rules for an unrevealed bid; future work: verifiable

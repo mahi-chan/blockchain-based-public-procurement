@@ -43,6 +43,7 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
 - You: report submission (name / student ID / teacher name, check .docx ≤15 pages, zip chaincode/, send email)
 
 ## Open questions
+- Opening-key trust anchor (PR #4 security re-review): `RegisterOpeningKey`/`GetOpeningKey` added to the chaincode (BPPA registrar, write-once, key policy BPPA AND CAG, `SubmitBid` needs it). `AmendTender` can no longer change the opening key; the registered hash is the trust anchor. Needs the live deploy to take effect, and the plan/report should mention rule R1b (Phase 10).
 - Phase 10 report fix (do not edit report/ in a phase PR): report/sections/04-crypto.md lines 33 and 39 must say 4-of-5 ("any four can decrypt and three cannot; the PE's three shares fall short"). Decision: threshold 4-of-5 because with 3-of-5 the PE's three TOC members could open every bid alone (security review of PR #4); also docs/IMPLEMENTATION_PLAN.md Phase 5 and Global Constraints say 3-of-5.
 - Known limit (accepted, PR #4 review): no proof that a bid package encrypts the committed bid, so a bidder can upload a garbage package and get a last look before deciding to reveal. Mitigation: bid-security forfeiture for unrevealed bids; future work: verifiable encryption / NIZK. No chaincode change in Phase 5.
 - Dealer split: keygen must run on a neutral organisation's machine and its copies be shredded (network/README.md); DKG is Task 11.5.

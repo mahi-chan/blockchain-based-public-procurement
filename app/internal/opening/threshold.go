@@ -25,14 +25,18 @@ package opening
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strings"
 
 	"filippo.io/edwards25519"
+
+	"pcbd/internal/fabric"
 )
 
 // PublicKey is the public part of a tender opening key. Holders[i] is the holder
@@ -137,6 +141,40 @@ func ParsePoint(b []byte) (*edwards25519.Point, error) {
 	return p, nil
 }
 
+var holderRe = regexp.MustCompile(`^([a-z]+)/([a-z0-9][a-z0-9._-]*)$`)
+
+// ValidateHolder accepts only the canonical form org/user: lowercase, no
+// whitespace, org one of the consortium organisations. Aliases such as
+// "LGED/toc1" or "lged /toc1" are refused so that the per-organisation limit
+// of checkComposition cannot be dodged by spelling.
+func ValidateHolder(h string) error {
+	m := holderRe.FindStringSubmatch(h)
+	if m == nil {
+		return fmt.Errorf("holder %q must look like org/user in lowercase, e.g. lged/toc1", h)
+	}
+	if _, ok := fabric.Orgs[m[1]]; !ok {
+		return fmt.Errorf("holder %q: unknown organisation %q", h, m[1])
+	}
+	return nil
+}
+
+// CanonicalBytes is the exact byte form of public.json: indented JSON of the
+// struct in field order. keygen writes these bytes and prints their SHA-256;
+// KeyHash recomputes it from any parsed key, so the hash does not depend on how
+// the key was transported (file, or embedded in the tender document).
+func CanonicalBytes(pub PublicKey) ([]byte, error) { return json.MarshalIndent(pub, "", "  ") }
+
+// KeyHash is the lowercase hex SHA-256 of CanonicalBytes: the value registered
+// on chain by RegisterOpeningKey.
+func KeyHash(pub PublicKey) (string, error) {
+	b, err := CanonicalBytes(pub)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // MaxHolders bounds the number of shares (and so the share index in files).
 const MaxHolders = 64
 
@@ -169,6 +207,11 @@ func checkPublicKey(pub PublicKey) error {
 	if len(pub.Holders) != pub.N {
 		return fmt.Errorf("invalid public key: %d holders listed for n=%d", len(pub.Holders), pub.N)
 	}
+	for _, h := range pub.Holders {
+		if err := ValidateHolder(h); err != nil {
+			return fmt.Errorf("invalid public key: %w", err)
+		}
+	}
 	return checkComposition(pub.Holders, pub.Threshold)
 }
 
@@ -187,8 +230,8 @@ func Generate(tenderID string, holders []string, t int) (PublicKey, []Share, err
 	}
 	seen := map[string]bool{}
 	for _, h := range holders {
-		if h == "" {
-			return PublicKey{}, nil, errors.New("holder names must not be empty")
+		if err := ValidateHolder(h); err != nil {
+			return PublicKey{}, nil, err
 		}
 		if seen[h] {
 			return PublicKey{}, nil, fmt.Errorf("duplicate holder %q", h)
@@ -252,6 +295,8 @@ func Combine(pub PublicKey, k []byte, parts []Partial) ([]byte, error) {
 	hold := map[string]bool{}
 	for _, p := range parts {
 		switch {
+		case ValidateHolder(p.Holder) != nil:
+			return nil, ValidateHolder(p.Holder)
 		case p.TenderID != pub.TenderID:
 			return nil, fmt.Errorf("partial of holder %q is for tender %q, not %q", p.Holder, p.TenderID, pub.TenderID)
 		case p.Index < 0 || p.Index >= pub.N:
