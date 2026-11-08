@@ -397,6 +397,12 @@ check("demo.sh registers the opening key and has the negative steps",
       "opening register --tender DEMO-A" in dtxt and "no opening key is registered" in dtxt
       and "differs from the opening key registered on chain" in dtxt)
 check("demo.sh keeps set -euo pipefail", "set -euo pipefail" in dtxt)
+check(".gitignore covers .pcbd-oracle/ (oracle key, TLS certificate, attestation log)", ".pcbd-oracle/" in gi)
+check("demo.sh runs the oracle simulators on loopback and uses them for R4, R14 and R16",
+      "pcbd-oracle" in dtxt and "127.0.0.1:8091" in dtxt and "127.0.0.1:8092" in dtxt and "/guarantees" in dtxt
+      and "/performance-securities" in dtxt and "--perf-endorsers" in dtxt
+      and "inv bb/bank1" not in dtxt and "inv finance/ibas1" not in dtxt)
+check("demo.sh runs the conflict-of-interest check", " coi --tender DEMO-A" in dtxt and "CONFLICT lged/tec1 spouse-owner B003" in dtxt)
 
 print(f"\n{passed} passed, {len(failures)} failed")
 sys.exit(1 if failures else 0)

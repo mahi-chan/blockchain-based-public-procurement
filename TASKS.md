@@ -8,7 +8,7 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
 - network/: Fabric 3.1.5, 7 SmartBFT orderers, 6 peers (CouchDB on BPPA), 8 Fabric CA 1.5.22 servers, TLS everywhere, generated secrets gitignored; `python3 network/tests/static_check.py` → 185 passed.
 - chaincode/: CCaaS mode with mutual TLS, `-tags demotime` (1 day = 5 s; production 86400), Dockerfile; AWARD key with PE AND BPPA AND (CAG OR ACC), complaints BPPA AND CAG (no PE veto), bidders only from BPPAMSP, TOC members only from tender PE/BPPA/CAG; 84.6% coverage, tests pass with and without demotime.
 - app/ + scripts/demo.sh: pcbd CLI (fabric-gateway, mandatory TLS, secrets never in argv, `--endorsers` fallback), demo asserts every expected outcome; 80–85% coverage.
-- Not built yet: Phase 3 deploy/smoke (network.sh deploy|smoke are stubs), Phases 6–10. Phase 5 is built offline on branch impl/phase-5-sealed-bids (PR open, not merged).
+- Not built yet: Phase 3 deploy/smoke (network.sh deploy|smoke are stubs), Phases 7–10. Phases 5 is merged; Phase 6 is built offline (PR open).
 
 ## Done
 - Tooling: Python venv ~/.venvs/procurechain (python-docx, pypandoc_binary/pandoc 3.9); Go 1.27.3 at ~/.local/go
@@ -31,16 +31,17 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
 
 ## In progress
 - Phase 5 MERGED (PR #4, 2026-11-08) after code + security reviews: 4-of-5 opening (no org may hold ≥ t shares), BPPA dealer, opening key anchored on chain via RegisterOpeningKey (BPPA REGISTRAR, write-once, key policy BPPA AND CAG; SubmitBid needs a registered key), docHash + registered-hash checks in bid seal/opening reveal, padded packages. Live checks still pending.
-- Phase 6 (oracle simulators + conflict-of-interest check), built offline on branch impl/phase-6-oracles.
-  - Code + tests done: `app/internal/opening` (Ed25519 Shamir 4-of-5 with a no-org-holds-threshold rule, partial decryptions, `filippo.io/edwards25519` v1.2.0), `app/internal/sealed/pkg.go` (ElGamal KEM + AES-256-GCM, AAD tenderID|bidderID), `app/internal/ipfs` (Kubo RPC client), CLI `opening keygen|partial|reveal`, `tender doc`, `bid seal|submit`; `network/compose/compose-ipfs.yaml` wired into `network.sh up/down`; static_check 208 pass; demo.sh wired (DEMO-A: encrypted bids, TOC reveal of B004, B005 wrong reveal; assertions that decrypted prices equal revealed prices).
-  - PENDING LIVE VERIFICATION (no Docker/Fabric here): Task 5.3 Step 3 (Kubo container start, add/cat round trip, healthcheck, entrypoint override), Task 5.4 Step 3 (demo grep for `opening partial before OPENED`, `TOC revealed B004 price=900000`, DEMO-A `winner=B003`, flags `ABNORMALLY_LOW B003 | COMMITMENT_MISMATCH B005`), two consecutive demo runs.
-  - Known limits (documented in code): dealer split (dealer sees the key while `opening keygen` runs; DKG is Task 11.5); partials carry no proof of correct decryption (a wrong partial yields `package authentication failed`, never garbage, but the faulty holder is not named); share files are plaintext 0600 on disk (real holders would keep them on a token); the OPENED check in the CLI is a convenience, the on-chain approvals are the audit trail.
+- Phase 6 (oracle simulators + conflict-of-interest check), built offline on branch impl/phase-6-oracles (PR open, not merged).
+  - Code + tests done: `app/internal/jws` (ES256 compact JWS, stdlib only, raw 64-byte r||s, pinned key and kid, header allow-list rejects none/HS*/crit/jwk, iat/exp max 600 s, jti replay cache until exp; 92% coverage), `app/cmd/pcbd-oracle` (`bank` on 127.0.0.1:8091: POST /guarantees -> RecordBidSecurity, POST /performance-securities -> RecordPerformanceSecurity with `--perf-endorsers lged,bppa,cag` because R14 writes the AWARD key; `ibas` on 127.0.0.1:8092: follows PaymentRequested, checks GetMilestone is APPROVED before RecordPayment, resubscribes from the last block; HTTPS with a per-run self-signed certificate (key in memory only), request size and time limits, graceful shutdown; signing key 0600 in a 0700 `.pcbd-oracle/`; 87% coverage), `pcbd coi` (pure `conflicts()` + command, exit 1 on CONFLICT) with `scripts/data/{coi-relations,committee-DEMO-A}.json`; demo.sh now uses the oracles and asserts the new outputs; static_check 214 pass.
+  - On-chain references are hashes: guaranteeRef = `BG-<n>.<sha256 of the JWS>`, performance ref `PS-<n>.<sha256>`, paymentRef = `IBAS-<tender>-<n>.<sha256 of the payment advice>`; the JWS and advice stay off chain.
+  - PENDING LIVE VERIFICATION (no Docker/Fabric here): demo lines `bank oracle: BG-<n> bid security for B00x VALID` (x3), `bank oracle: PS-<n> performance security ... VALID`, `ibas: paid DEMO-A milestone 1 ref IBAS-DEMO-A-1.<hash>`, `CONFLICT lged/tec1 spouse-owner B003`; whether R14 via the oracle passes with `--perf-endorsers lged,bppa,cag` (or discovery alone); TLS handshake of curl with the self-signed certificate; two consecutive demo runs.
+  - Known limits: the chaincode does not verify the JWS (README limitation stays); the simulator endpoints have no caller authentication (loopback only); IBAS replays events from block 0 by default (safe because it checks the ledger status first; `--start-block` skips old ones); the IBAS payment is not JWS-signed; the oracle JWS key is its own file, not the Fabric enrolment key.
 
 ## Next
 - You: `sudo usermod -aG docker bot13` and re-login (Docker daemon refuses this user)
 - You: install Fabric 3.1.5 binaries, samples and images into ~/fabric (agent was blocked from running the external install script)
 - Then: Phase 3 deploy + smoke (Tasks 3.3–3.4: build CCaaS image, package, approvals from BPPA/CAG/ACC/BCC/LGED, commit with --signature-policy), `network.sh up/channel/enroll`, run `./scripts/demo.sh` twice; fix what the live run exposes
-- Phases 6–10 after the live MVP works
+- Phases 7–10 after the live MVP works
 - You: report submission (name / student ID / teacher name, check .docx ≤15 pages, zip chaincode/, send email)
 
 ## Open questions

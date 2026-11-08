@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ProcureChain-BD demo (v1 + Phase 5): from an empty machine state to a PAID milestone.
+# ProcureChain-BD demo (v1 + Phases 5 and 6): from an empty machine state to a PAID milestone.
 #
 # Brings the Fabric network up (network/network.sh), deploys the chaincode built
 # with the demo time scale (1 day = 5 s), then drives two tenders through the
@@ -8,6 +8,9 @@
 #           B004 revealed by the opening committee from 4 partial decryptions, B005 reveals a wrong price,
 #           evaluation, award, contract, payment
 #   DEMO-B  a single bid (red flags)
+# Phase 6: the bank (bid and performance security, ES256 JWS attestations) and the IBAS payment
+# oracle run as pcbd-oracle simulators on 127.0.0.1:8091 / 8092 (HTTPS, per-run certificate in
+# ./.pcbd-oracle); a conflict-of-interest check over scripts/data prints a CONFLICT line.
 # Safe to re-run: it starts with `network.sh down` and wipes ./.pcbd and ./opening-shares/DEMO-A.
 # The Kubo (IPFS) container is started by `network.sh up` and listens on 127.0.0.1:5001.
 # Every outcome is asserted; the script exits non-zero (and never prints
@@ -34,6 +37,10 @@ export PCBD_NETWORK="$NET"
 export PCBD_SECRETS="$ROOT/.pcbd"
 SHARES="$ROOT/opening-shares/DEMO-A" # opening-key shares of DEMO-A (gitignored, 0600 in a 0700 directory)
 PUB_A="$SHARES/public.json"
+ORA="$ROOT/.pcbd-oracle" # oracle state: ES256 key (0600), per-run TLS certificate, attestation log, simulator output (gitignored)
+BANK_URL="https://127.0.0.1:8091"
+IBAS_URL="https://127.0.0.1:8092"
+ORACLE_PIDS=""
 
 step=0
 say() { step=$((step + 1)); printf '\n[%02d] %s\n' "$step" "$*"; }
@@ -42,6 +49,8 @@ TMPD=""
 on_exit() {
   local rc=$?
   if [ -n "$TMPD" ]; then rm -rf "$TMPD"; fi
+  for pid in $ORACLE_PIDS; do kill "$pid" 2>/dev/null || true; done # SIGTERM: graceful shutdown
+  for pid in $ORACLE_PIDS; do wait "$pid" 2>/dev/null || true; done
   if [ "$rc" -ne 0 ]; then echo "DEMO FAILED at step $step (exit $rc)" >&2; fi
 }
 trap on_exit EXIT
@@ -78,8 +87,10 @@ done
 docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon (is it running, and is your user in the docker group?)"
 peer version >/dev/null 2>&1 || die "'peer version' failed; install the Fabric binaries (Phase 0)"
 [ -x "$NET/network.sh" ] || die "$NET/network.sh is missing or not executable (Phases 1-3 not applied?)"
-(cd app && go build -o bin/pcbd ./cmd/pcbd)
-rm -rf "$PCBD_SECRETS" "$SHARES" "$ROOT/opening-shares/DEMO-B"
+(cd app && go build -o bin/pcbd ./cmd/pcbd && go build -o bin/pcbd-oracle ./cmd/pcbd-oracle)
+ORACLE="$ROOT/app/bin/pcbd-oracle"
+rm -rf "$PCBD_SECRETS" "$SHARES" "$ROOT/opening-shares/DEMO-B" "$ORA"
+mkdir -m 700 "$ORA" # a new key and log for every run: the ledger below starts empty too
 TMPD=$(mktemp -d)
 echo "    pcbd built, old bid secrets and opening shares cleared"
 
@@ -92,6 +103,35 @@ echo "    IPFS node reachable at $IPFS_API"
 "$NET/network.sh" channel
 "$NET/network.sh" enroll
 "$NET/network.sh" deploy demo
+
+say "Starting the oracle simulators: bank (bb/bank1, 127.0.0.1:8091) and IBAS (finance/ibas1, 127.0.0.1:8092), HTTPS, loopback only"
+# R14 writes the AWARD key, so the bank oracle names the endorsers explicitly: PE (lged) + BPPA + CAG.
+"$ORACLE" bank --listen 127.0.0.1:8091 --state-dir "$ORA" --perf-endorsers lged,bppa,cag >"$ORA/bank.out" 2>&1 &
+ORACLE_PIDS="$ORACLE_PIDS $!"
+"$ORACLE" ibas --listen 127.0.0.1:8092 --state-dir "$ORA" >"$ORA/ibas.out" 2>&1 &
+ORACLE_PIDS="$ORACLE_PIDS $!"
+for name in bank ibas; do
+  port=8091
+  if [ "$name" = ibas ]; then port=8092; fi
+  ready=""
+  for _ in $(seq 1 60); do
+    if curl -sf --max-time 3 --cacert "$ORA/$name-tls.crt" "https://127.0.0.1:$port/healthz" >/dev/null 2>&1; then ready=1; break; fi
+    sleep 1
+  done
+  [ -n "$ready" ] || die "the $name oracle did not come up on 127.0.0.1:$port: $(tail -n 5 "$ORA/$name.out" 2>/dev/null)"
+  echo "    $name oracle answers on https://127.0.0.1:$port"
+done
+[ "$(stat -c %a "$ORA/bank-es256.key.pem")" = "600" ] || die "the oracle signing key is not mode 0600"
+
+# bank_post <path> <json body>: POST to the bank oracle; sets BANK_CODE and BANK_BODY.
+BANK_CODE=""
+BANK_BODY=""
+bank_post() {
+  local resp
+  resp=$(curl -sS --max-time 150 --cacert "$ORA/bank-tls.crt" -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -d "$2" "$BANK_URL$1") || die "bank oracle request $1 failed"
+  BANK_CODE=${resp##*$'\n'}
+  BANK_BODY=${resp%$'\n'*}
+}
 
 say "BPPA registrar registers bidders B001-B005"
 for n in 1 2 3 4 5; do
@@ -189,11 +229,23 @@ case "$again" in
   *"secret already exists"*) echo "    ok: second bid seal refused: $again" ;;
   *) die "unexpected message from the second bid seal: $again" ;;
 esac
-say "Bangladesh Bank records bid security for B001-B003 (B004 and B005 have none)"
+say "Bangladesh Bank oracle attests bid security for B001-B003 (ES256 JWS, then RecordBidSecurity as bb/bank1); B004 and B005 have none"
 for id in B001 B002 B003; do
-  inv bb/bank1 RecordBidSecurity DEMO-A "$id" "BG-$id" 10000 "$((CLOSE_A + 121 * D))" >/dev/null
-  echo "    bid security recorded for $id"
+  bank_post /guarantees "{\"tenderID\":\"DEMO-A\",\"bidderID\":\"$id\",\"amount\":10000,\"validUntil\":$((CLOSE_A + 121 * D))}"
+  expect "$BANK_CODE" "200" "bank oracle HTTP status for $id"
+  g_ref=$(jq -r .ref <<<"$BANK_BODY")
+  g_status=$(jq -r .txStatus <<<"$BANK_BODY")
+  g_jws=$(jq -r .jws <<<"$BANK_BODY")
+  g_chain=$(jq -r .chainRef <<<"$BANK_BODY")
+  echo "    bank oracle: $g_ref bid security for $id $g_status"
+  expect "$g_status" "VALID" "bank oracle transaction status for $id"
+  expect "$(jq -r .securityRef <<<"$(pc civil/public query GetBid DEMO-A "$id")")" "$g_chain" "$id security reference on chain equals the oracle's reference"
+  expect "$g_chain" "$g_ref.$(sha "$g_jws")" "$id on-chain reference is the serial plus the SHA-256 of the JWS (no document on chain)"
+  expect "$(cut -d. -f1 <<<"$g_jws" | tr '_-' '/+' | base64 -d 2>/dev/null)" '{"alg":"ES256","kid":"bank-es256-1"}' "$id attestation header"
+  expect "$(cut -d. -f2 <<<"$g_jws" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r '[.iss, .tenderID, .bidderID, (.exp - .iat | tostring)] | join(" ")')" "BankOracleMSP DEMO-A $id 600" "$id attestation claims"
 done
+bank_post /guarantees "{\"tenderID\":\"DEMO-A\",\"bidderID\":\"B001\",\"amount\":10000,\"validUntil\":$((CLOSE_A + 121 * D))}"
+expect "$BANK_CODE" "409" "a second guarantee for B001 is refused (replay protection)"
 
 say "LGED publishes tender DEMO-B; only B001 bids"
 publish DEMO-B 500000
@@ -220,6 +272,13 @@ seal_root=$(jq -r .root <<<"$seal_json")
 echo "    DEMO-A seal root: $seal_root"
 included=$(pc civil/public verify-bid --tender DEMO-A --commitment "$COMMIT_B001")
 expect "$included" "included: true" "B001 bid on the public seal"
+
+say "Conflict-of-interest check of the DEMO-A committee against the bidders (informational; the demo continues)"
+coi_rc=0
+coi_out=$(pc civil/public coi --tender DEMO-A --relations "$ROOT/scripts/data/coi-relations.json" --committee "$ROOT/scripts/data/committee-DEMO-A.json") || coi_rc=$?
+echo "$coi_out"
+expect "$coi_rc" "1" "coi exit status"
+expect "$coi_out" "CONFLICT lged/tec1 spouse-owner B003" "coi finds the declared relation"
 
 say "An opening-key holder tries a partial decryption before the tender is OPENED and is refused"
 early=$(pc lged/toc1 opening partial --tender DEMO-A --bidder B004 --share "$SHARES/lged-toc1.share.json" 2>&1 || true)
@@ -306,19 +365,40 @@ esac
 [ "$standstill_end" -gt 0 ] || die "standstillEndsAt is not set after ApproveAward"
 wait_until "$standstill_end" "the standstill period"
 inv civil/public FinalizeAward DEMO-A >/dev/null
-inv bb/bank1 RecordPerformanceSecurity DEMO-A PS-1 70000 >/dev/null
+bank_post /performance-securities '{"tenderID":"DEMO-A","amount":70000}'
+expect "$BANK_CODE" "200" "bank oracle HTTP status for the performance security"
+echo "    bank oracle: $(jq -r .ref <<<"$BANK_BODY") performance security for DEMO-A $(jq -r .txStatus <<<"$BANK_BODY")"
+expect "$(jq -r .txStatus <<<"$BANK_BODY")" "VALID" "performance security transaction status"
 tender_a=$(pc civil/public query GetTender DEMO-A)
 status=$(jq -r .status <<<"$tender_a")
 expect "$status" "CONTRACTED" "DEMO-A status after performance security"
 
-say "Milestone 1: engineer and civil-society monitor approve, IBAS records the payment"
+say "Milestone 1: engineer and civil-society monitor approve; the IBAS oracle sees PaymentRequested and records the payment"
 ev=$(sha "milestone-1-evidence-DEMO-A")
 inv lged/eng1 ApproveMilestone DEMO-A 1 "$ev" >/dev/null
+ms=$(jq -r .status <<<"$(pc civil/public query GetMilestone DEMO-A 1)")
+expect "$ms" "PENDING" "milestone 1 after one approval"
 inv civil/monitor1 ApproveMilestone DEMO-A 1 "$ev" >/dev/null
-ms_json=$(pc civil/public query GetMilestone DEMO-A 1)
-ms=$(jq -r .status <<<"$ms_json")
-expect "$ms" "APPROVED" "milestone 1 after two approvals"
-inv finance/ibas1 RecordPayment DEMO-A 1 IBAS-1 >/dev/null
+# The IBAS oracle may pay before this query runs, so APPROVED or PAID are both correct here.
+ms=$(jq -r .status <<<"$(pc civil/public query GetMilestone DEMO-A 1)")
+case "$ms" in
+  APPROVED | PAID) echo "    ok: milestone 1 after two approvals = $ms" ;;
+  *) die "milestone 1 after two approvals: expected 'APPROVED' or 'PAID' but got '$ms'" ;;
+esac
+paid=""
+for _ in $(seq 1 60); do
+  ms=$(jq -r .status <<<"$(pc civil/public query GetMilestone DEMO-A 1)")
+  if [ "$ms" = PAID ]; then paid=1; break; fi
+  sleep 1
+done
+[ -n "$paid" ] || die "the IBAS oracle did not pay milestone 1 within 60 s: $(tail -n 5 "$ORA/ibas.out")"
+grep -E 'ibas: paid DEMO-A milestone 1 ref IBAS-DEMO-A-1\.[0-9a-f]{64}$' "$ORA/ibas.out" || die "no 'ibas: paid' line in the IBAS oracle output"
+expect "$(grep -c 'ibas: paid DEMO-A milestone 1 ' "$ORA/ibas.out")" "1" "payments recorded for milestone 1 (exactly once)"
+pref=$(jq -r .paymentRef <<<"$(pc civil/public query GetMilestone DEMO-A 1)")
+case "$pref" in
+  IBAS-DEMO-A-1.????????????????????????????????????????????????????????????????) echo "    ok: payment reference on chain is a hash reference: $pref" ;;
+  *) die "unexpected payment reference on chain: $pref" ;;
+esac
 
 say "Summary and checks"
 flag_line() {
@@ -341,6 +421,8 @@ printf 'DEMO-A  status=%s  winner=%s price=%s  milestone1=%s\n' "$status_a" "$wi
 echo "  flags: $flags_a"
 printf 'DEMO-B  status=%s\n' "$status_b"
 echo "  flags: $flags_b"
+echo "  conflict check: $coi_out"
+echo "  oracle log: $(grep -c '^ibas: paid' "$ORA/ibas.out") payment(s) recorded by IBAS; attestations in $ORA/attestations.jsonl ($(wc -l <"$ORA/attestations.jsonl") lines)"
 
 expect "$status_a" "CONTRACTED" "DEMO-A status"
 expect "$winner" "B003" "DEMO-A winner"
@@ -349,4 +431,5 @@ expect "$ms" "PAID" "DEMO-A milestone 1"
 expect "$flags_a" "ABNORMALLY_LOW B003 | COMMITMENT_MISMATCH B005" "DEMO-A flags"
 expect "$status_b" "CLOSED" "DEMO-B status"
 expect "$flags_b" "BELOW_MIN_BIDDERS DEMO-B | SINGLE_BID DEMO-B" "DEMO-B flags"
+expect "$(wc -l <"$ORA/attestations.jsonl")" "4" "attestations logged by the bank oracle (3 bid securities and 1 performance security)"
 echo "DEMO COMPLETE"

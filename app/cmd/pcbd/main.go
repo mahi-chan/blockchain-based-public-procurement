@@ -100,6 +100,9 @@ Commands:
   verify-bid --tender T --commitment C
                            check a commitment against the sealed Merkle root
   flags <tender>           list transparency flags raised on a tender
+  coi --tender T --relations FILE --committee FILE
+                           conflict-of-interest check: prints "CONFLICT <official> <relation> <bidderID>" for each
+                           committee member related to a bidder (exit 1), else "no conflicts"; refused while PUBLISHED
 
 Sealed bids and 4-of-5 threshold opening:
   opening keygen --tender T --holders org/user,... [--threshold 4] [--out opening-shares/T] [--force]
@@ -170,7 +173,7 @@ func run(args []string, stdout, stderr io.Writer, d deps) int {
 	}
 	switch cmd {
 	case "invoke", "query", "commit-estimate", "commit-bid", "reveal", "finalize-evaluation", "verify-bid", "flags",
-		"opening", "tender", "bid":
+		"opening", "tender", "bid", "coi":
 	default:
 		fmt.Fprintf(stderr, "pcbd: unknown command %q\n\n%s", cmd, usageText)
 		return 2
@@ -203,6 +206,8 @@ func run(args []string, stdout, stderr io.Writer, d deps) int {
 		err = c.tender(cargs)
 	case "bid":
 		err = c.bid(cargs)
+	case "coi":
+		err = c.coi(cargs)
 	}
 	return c.finish(err)
 }
@@ -215,6 +220,9 @@ func (e usageError) Error() string { return string(e) }
 func (c *cli) finish(err error) int {
 	if err == nil {
 		return 0
+	}
+	if err == errConflicts { // the CONFLICT lines are the message
+		return 1
 	}
 	if u, ok := err.(usageError); ok {
 		fmt.Fprintf(c.err, "pcbd: %s\n", string(u))
