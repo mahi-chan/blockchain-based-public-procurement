@@ -23,14 +23,16 @@ Deliverable is the report (required) plus optional compilable chaincode. Nothing
 - Private GitHub repo: https://github.com/mahi-chan/assignment (compiled binary and preview builds are gitignored)
 
 ## In progress
-- Implementing the runnable system: plan in docs/IMPLEMENTATION_PLAN.md (Phases 0–11; MVP = Phases 0–4, about 15–20 h, ends with `./scripts/demo.sh` running a full tender lifecycle on a live Fabric network). No phase started yet.
+- Implementing the runnable system: plan in docs/IMPLEMENTATION_PLAN.md (Phases 0–11; MVP = Phases 0–4, about 15–20 h, ends with `./scripts/demo.sh` running a full tender lifecycle on a live Fabric network). Phases 1–2 authored (branch impl/phase-1-2-network, network/**): live verification pending Docker access + Fabric 3.1.5 binaries. `python3 network/tests/static_check.py` passes offline (140 checks); not yet run: cryptogen, configtxgen, containers, osnadmin join, peer join, discovery, CA enrollment (plan Task 1.1 Step 4, Task 1.2 Steps 4–7, Task 2.1 Steps 3–5). Deviations: pins in network/versions.env (hook protects `.env*`; `git mv` to `.env` if wanted), secrets template network/env.local.example, CA TLS on (plan said off), Channel capability V3_0 only (Orderer V2_0, Application V2_5 as in the Fabric sample).
 
 ## Next
+- Run Task 1.1/1.2/2.1 verification steps once Docker + binaries exist (`./network/network.sh up && ./network/network.sh channel && ./network/network.sh enroll`); fix whatever the live run exposes
 - Phase 0: you run `sudo usermod -aG docker bot13` and log in again (Docker 29.9.2 is installed but this user can't reach the daemon); then install Fabric 3.x binaries and images into ~/fabric
 - Phases 1–4 (MVP) via coder subagent, one phase at a time, using each phase's "How to dispatch" brief
 - You: fill name / student ID / teacher name, open the .docx in Word to confirm ≤15 pages, zip chaincode/, send email
 
 ## Open questions
+- Phase 10 doc fixes for docs/IMPLEMENTATION_PLAN.md (not edited by the network branch, out of scope): lines 136–137 (channel policies) — Fabric lets one identity satisfy one principal, so the plan's `AND(BPPA,CAG,ACC,OutOf(…incl. BPPA,CAG,ACC…))` forms are unsatisfiable. Implemented instead: Admins `AND(BPPA,CAG,ACC,OutOf(2,BCC,Civil,BankOracle,Finance,LGED))` and Endorsement/LifecycleEndorsement `AND(BPPA,CAG,ACC,OutOf(2,BCC,LGED))` (5 of 8 orgs; Civil is an observer, bb/finance have no peer). Phase 3 `deploy` must therefore collect approvals from BPPA, CAG, ACC, BCC and LGED. Phase 3 `deploy` must pass `--signature-policy` explicitly (BPPA AND BCC per plan) and collect approvals from BPPA, CAG, ACC, BCC, LGED. Lines 64, 366, 385: CA TLS is now ON, bootstrap credentials come from a generated config file (no `-b admin:adminpw`).
 - Implementation (see docs/IMPLEMENTATION_PLAN.md, Open questions): award endorsement policy (PE AND BPPA AND CAG vs exact OR), demo time scale (1 day = 5 s), Fabric version (3.1.1 assumed), Caliper vs Go load generator, commit per phase on impl/phase-N branches or not
 - Does the course expect a running demo (deployed Fabric test network)? The assignment brief lists code as optional, so none was built
 - Name, student ID, course code/title for cover and email subject
