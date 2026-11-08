@@ -1,6 +1,9 @@
 //go:build integration
 
-// Package e2e drives the real network scripts end to end: bring-up, deploy, smoke test and the demo.
+// Package e2e drives the real network scripts end to end: bring-up, deploy, smoke test and the demo, then on the
+// same running network a BFT fault-tolerance check (fault_test.go) and a short load check (load_test.go).
+// PCBD_E2E_REUSE=1 (development only) skips bring-up, smoke and demo and leaves the network running: it needs a
+// network that is already up, enrolled and deployed (network.sh up, channel, enroll, deploy demo).
 // Run: cd app && go test -tags integration -timeout 40m ./e2e/...
 // It needs Docker, the Fabric 3.1.5 binaries (see network/README.md or .ci/integration-setup.sh), jq and openssl.
 package e2e
@@ -69,7 +72,11 @@ func TestLiveNetworkAndDemo(t *testing.T) {
 	}
 	network := "network/network.sh"
 	// always leave the machine clean, also after a failed step or a timeout
+	reuse := os.Getenv("PCBD_E2E_REUSE") == "1"
 	t.Cleanup(func() {
+		if reuse {
+			return
+		}
 		if t.Failed() { // keep container logs for the CI artifact upload before the volumes disappear
 			_, _ = run(t, root, 5*time.Minute, ".ci/collect-logs.sh")
 		}
@@ -87,6 +94,11 @@ func TestLiveNetworkAndDemo(t *testing.T) {
 		return out
 	}
 
+	if reuse {
+		faultTolerance(t, root)
+		loadCheck(t, root)
+		return
+	}
 	step(10*time.Minute, network, "down") // start from a clean slate
 	step(15*time.Minute, network, "up")
 	step(10*time.Minute, network, "channel")
@@ -112,4 +124,11 @@ func TestLiveNetworkAndDemo(t *testing.T) {
 	if strings.Contains(out, "DEMO FAILED") {
 		t.Errorf("demo printed DEMO FAILED")
 	}
+
+	if t.Failed() {
+		return // do not pile fault injection on a network that already misbehaves
+	}
+	// the network stays up after the demo: reuse it
+	faultTolerance(t, root)
+	loadCheck(t, root)
 }
