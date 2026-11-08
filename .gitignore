@@ -24,3 +24,6 @@ network/.env.local
 !.env.ci.example
 .claude/scope
 .claude/settings.local.json
+
+# CI artifacts (logs collected on failure)
+.ci/artifacts/

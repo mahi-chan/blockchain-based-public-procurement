@@ -16,7 +16,7 @@ x-orderer: &orderer
   command: orderer
   working_dir: /root
   restart: unless-stopped
-  mem_limit: 512m
+  mem_limit: ${MEM_ORDERER:-512m}
   security_opt:
     - no-new-privileges:true
   logging: *logging
@@ -60,7 +60,7 @@ x-peer: &peer
   command: peer node start
   working_dir: /root
   restart: unless-stopped
-  mem_limit: 512m
+  mem_limit: ${MEM_PEER:-512m}
   security_opt:
     - no-new-privileges:true
   logging: *logging
@@ -409,7 +409,7 @@ services:
     container_name: couchdb.bppa
     hostname: couchdb.bppa
     restart: unless-stopped
-    mem_limit: 768m
+    mem_limit: ${MEM_COUCHDB:-768m}
     security_opt:
       - no-new-privileges:true
     logging: *logging
