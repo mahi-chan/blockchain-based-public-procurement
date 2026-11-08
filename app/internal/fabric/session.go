@@ -128,7 +128,7 @@ func loadIdentityFiles(mspDir string) (*x509.Certificate, crypto.PrivateKey, err
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot find user certificate: %w%s", err, hint)
 	}
-	certPEM, err := os.ReadFile(certPath)
+	certPEM, err := os.ReadFile(certPath) // #nosec G304 -- file listed from the operator's own MSP signcerts dir
 	if err != nil {
 		return nil, nil, err
 	}
@@ -140,7 +140,7 @@ func loadIdentityFiles(mspDir string) (*x509.Certificate, crypto.PrivateKey, err
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot find user private key: %w%s", err, hint)
 	}
-	keyPEM, err := os.ReadFile(keyPath)
+	keyPEM, err := os.ReadFile(keyPath) // #nosec G304 -- file listed from the operator's own MSP keystore dir
 	if err != nil {
 		return nil, nil, err
 	}

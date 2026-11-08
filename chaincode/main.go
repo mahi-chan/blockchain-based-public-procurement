@@ -62,7 +62,7 @@ func readEnvFile(getenv func(string) string, name string) ([]byte, error) {
 	if path == "" {
 		return nil, fmt.Errorf("%s must be set (or CHAINCODE_TLS_DISABLED=true for local development)", name)
 	}
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 -- TLS file path from the deployer-set CHAINCODE_TLS_* env vars, not from transactions
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}

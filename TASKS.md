@@ -30,6 +30,7 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
 - Branch + PR per phase, code-reviewer + security-reviewer before merge; merging needs the user's OK
 
 ## In progress
+- CI (Go template, 6 required stages) first run on main failed: staticcheck SA4006 (test never compared the printed key hash — fixed into a real assertion), gosec G115 (smallScalar now bounds-checked) and 8× G304 (operator-chosen paths; each `#nosec G304` carries its reason), integration step crashed on a template bug (f-string escape in the secret loader; fixed in ~/dotclaude templates go/node/python and the project copy). gitleaks passed: no secret was committed (ci-fix's secret_leak label was a misclassification). Branch fix/ci-go-findings, shipped as a PR.
 - LIVE RUN WORKS (2026-11-08): Docker usable via the docker group; Fabric 3.1.5 + CA 1.5.22 binaries from official release tarballs in ~/fabric/fabric-samples; images pulled. PR #6 (impl/live-mvp, head dd93e93): network up/channel/enroll verified live, Phase 3 deploy + smoke implemented (19/19 PASS incl. real-peer SBE enforcement and AWARD needing CAG/ACC), demo.sh DEMO COMPLETE twice on fresh networks. Security review APPROVE (BlockValidation ANY Writers is correct for BFT: peers verify 5-of-7 consenter signatures); code review APPROVE with fixes, all applied and re-run live. Awaiting the user's OK to merge.
 - Phase 5 MERGED (PR #4, 2026-11-08) after code + security reviews: 4-of-5 opening (no org may hold ≥ t shares), BPPA dealer, opening key anchored on chain via RegisterOpeningKey (BPPA REGISTRAR, write-once, key policy BPPA AND CAG; SubmitBid needs a registered key), docHash + registered-hash checks in bid seal/opening reveal, padded packages. Live checks still pending.
 - Phase 6 (oracle simulators + conflict-of-interest check), built offline on branch impl/phase-6-oracles (PR open, not merged).
@@ -43,7 +44,6 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
 ## Next
 - Merge PR #6, then run the live demo with PR #5 (oracles) and merge it if it passes
 - Phases 7–10 (dashboard, e2e tests incl. BFT fault tolerance, performance, docs + report fixes)
-- You: set .claude/test-cmd to the Go tests (currently `pytest -q tests/unit`, which doesn't exist here)
 - You: report submission (name / student ID / teacher name, check .docx ≤15 pages, zip chaincode/, send email)
 
 ## Open questions
