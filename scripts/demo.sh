@@ -39,7 +39,6 @@ SHARES="$ROOT/opening-shares/DEMO-A" # opening-key shares of DEMO-A (gitignored,
 PUB_A="$SHARES/public.json"
 ORA="$ROOT/.pcbd-oracle" # oracle state: ES256 key (0600), per-run TLS certificate, attestation log, simulator output (gitignored)
 BANK_URL="https://127.0.0.1:8091"
-IBAS_URL="https://127.0.0.1:8092"
 ORACLE_PIDS=""
 
 step=0

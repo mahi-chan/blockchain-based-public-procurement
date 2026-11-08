@@ -1,0 +1,41 @@
+# Chaincode-as-a-service container for procurechain. Started by scripts/deploy-cc.sh, which exports
+# CHAINCODE_ID (package ID from `peer lifecycle chaincode install`), CC_MODE (demo|real) and CC_USER
+# (uid:gid that can read the 0600 TLS key). The server certificate (SAN procurechain-ccaas) and the CA that
+# signed the peers' chaincode client certificate come from ../organizations/ccaas-tls (generated, untracked).
+name: pcbd-cc
+
+services:
+  procurechain-ccaas:
+    image: procurechain-ccaas:${CC_MODE:-demo}
+    container_name: procurechain-ccaas
+    hostname: procurechain-ccaas
+    restart: unless-stopped
+    mem_limit: 256m
+    read_only: true
+    user: "${CC_USER:-10001:10001}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      CHAINCODE_SERVER_ADDRESS: 0.0.0.0:9999
+      CHAINCODE_ID: ${CHAINCODE_ID:-}
+      CHAINCODE_TLS_KEY_FILE: /etc/ccaas/server.key
+      CHAINCODE_TLS_CERT_FILE: /etc/ccaas/server.crt
+      CHAINCODE_CLIENT_CA_FILE: /etc/ccaas/ca.crt
+    volumes:
+      - ../organizations/ccaas-tls/server.key:/etc/ccaas/server.key:ro
+      - ../organizations/ccaas-tls/server.crt:/etc/ccaas/server.crt:ro
+      - ../organizations/ccaas-tls/ca.crt:/etc/ccaas/ca.crt:ro
+    networks:
+      - pcbd
+
+networks:
+  pcbd:
+    external: true
+    name: pcbd

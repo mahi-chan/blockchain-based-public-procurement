@@ -31,3 +31,6 @@ network/.env.local
 # go build outputs inside cmd/ (the only build output is app/bin/)
 app/cmd/pcbd/pcbd
 app/cmd/pcbd-oracle/pcbd-oracle
+
+# CI artifacts (logs collected on failure)
+.ci/artifacts/

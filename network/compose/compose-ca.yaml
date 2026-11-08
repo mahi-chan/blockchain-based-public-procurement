@@ -22,7 +22,7 @@ x-ca: &ca
   # bootstrap admin and registrar limits come from the mounted fabric-ca-server-config.yaml (no password here)
   command: fabric-ca-server start
   healthcheck:
-    test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:7054/cainfo; else nc -z 127.0.0.1 7054; fi"]
+    test: ["CMD", "fabric-ca-client", "getcainfo", "-u", "https://127.0.0.1:7054", "--tls.certfiles", "/etc/hyperledger/ca-crypto/tls-cert.pem", "-H", "/tmp/hc"]
     interval: 15s
     timeout: 5s
     retries: 6

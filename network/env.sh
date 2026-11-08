@@ -10,6 +10,7 @@
 #   osnList <orderer-org>     `osnadmin channel list` for one orderer (mutual TLS with its Admin TLS cert)
 #   osnJoin <orderer-org>     join one orderer to the channel from channel-artifacts/procurement.block
 
+# shellcheck disable=SC2034 # library file: the org tables below are consumed by the scripts that source it
 NETWORK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export NETWORK_DIR
 
@@ -72,10 +73,14 @@ setPeerEnv() {
   [ -n "${PEER_PORT[$org]:-}" ] || via=bppa # client-only orgs go through the BPPA peer
   d=$(orgDomain "$org")
   export FABRIC_CFG_PATH="$FABRIC_SAMPLES/config"
+  export FABRIC_LOGGING_SPEC="${FABRIC_LOGGING_SPEC:-error}" # the CLI logs every gRPC event at INFO otherwise
   export CORE_PEER_LOCALMSPID="${ORG_MSP[$org]}"
   export CORE_PEER_ADDRESS="localhost:${PEER_PORT[$via]}"
   export CORE_PEER_TLS_ENABLED=true
-  export CORE_PEER_TLS_ROOTCERT_FILE="$ORG_DIR/peerOrganizations/$(orgDomain "$via")/peers/$(peerHost "$via")/tls/ca.crt"
+  local via_domain via_host
+  via_domain=$(orgDomain "$via")
+  via_host=$(peerHost "$via")
+  export CORE_PEER_TLS_ROOTCERT_FILE="$ORG_DIR/peerOrganizations/$via_domain/peers/$via_host/tls/ca.crt"
   if [ -n "$user" ]; then
     export CORE_PEER_MSPCONFIGPATH
     CORE_PEER_MSPCONFIGPATH="$(userMSP "$org" "$user")"

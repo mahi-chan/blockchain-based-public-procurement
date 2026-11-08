@@ -3,6 +3,24 @@
 # Every stage skips itself cleanly when the project doesn't have that part yet (no integration tests, no Dockerfile...).
 # Actions are pinned to full commit SHAs (version in the comment). Go tools are pinned in env below and installed with
 # `go install`, which verifies them against the Go checksum database.
+# Project hook contract. All of it is optional: a project with none of these still gets the full generic pipeline.
+#   .ci/config                  KEY=VALUE lines (# comments and optional quotes allowed). Parsed with grep/sed and
+#                               validated, never sourced. Keys:
+#     COVERAGE_MIN              minimum total coverage in percent (per module for Go, whole project for Python/Node).
+#                               0 or absent = off.
+#     EXTRA_BUILD_TAGS          Go only. Space-separated tag sets (commas inside one set = several tags, e.g. "a,b").
+#                               Each set gets an extra `go vet -tags` + `go test -race -tags` run per module in stage 2,
+#                               as its own log group.
+#     INTEGRATION_TIMEOUT_MIN   timeout of stage 5 in minutes, 1-360 (default 30).
+#   .ci/lint.sh                 project-specific static checks, run last in stage 1 (`bash .ci/lint.sh`).
+#   .ci/integration-setup.sh    runs before the integration tests (install tools, pull images, start services).
+#   .ci/integration-teardown.sh runs after them with `if: always()`.
+#   .ci/artifacts/ and integration-logs/   uploaded as artifact `integration-debug` (7 days) when stage 5 fails.
+#                               Never write secrets into them.
+# Built-in checks (each skips with a ::notice:: when there is nothing to check): bash -n + shellcheck on tracked *.sh
+# (honours .shellcheckrc), actionlint on workflows, hadolint on every Dockerfile / *.Dockerfile (honours .hadolint.yaml),
+# trivy fs for HIGH/CRITICAL vulnerabilities + misconfigurations (honours .trivyignore), docker build of every Dockerfile.
+# Downloaded tools are checksum-verified (upstream checksums file, or a sha256 pinned below when upstream ships none).
 name: CI
 
 # Runs on every push (any branch). Pull requests don't trigger a second run: the push run on the PR's head commit
@@ -23,6 +41,11 @@ env:
   GOVULNCHECK: "v1.9.0"
   GOSEC: "v2.30.0"
   GITLEAKS_VERSION: "8.30.1"
+  SHELLCHECK_VERSION: "0.11.0"
+  SHELLCHECK_SHA256: "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"   # shellcheck ships no checksums file; pinned here
+  ACTIONLINT_VERSION: "1.7.12"
+  HADOLINT_VERSION: "2.15.1"
+  TRIVY_VERSION: "0.76.2"
   FORCE_COLOR: "1"
 
 jobs:
@@ -33,6 +56,7 @@ jobs:
     outputs:
       mods: ${{ steps.mods.outputs.mods }}
       gomod: ${{ steps.mods.outputs.gomod }}
+      integration_timeout: ${{ steps.cfg.outputs.integration_timeout }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Find Go modules
@@ -44,7 +68,7 @@ jobs:
           # setup-go takes one go-version-file: use the go.mod that asks for the newest Go.
           gomod=$(for m in $mods; do echo "$(awk '$1=="go"{print $2}' "$m/go.mod") $m/go.mod"; done | sort -V | tail -1 | cut -d' ' -f2)
           echo "Modules: $mods (Go version from $gomod)"
-          echo "mods=$(echo $mods)" >> "$GITHUB_OUTPUT"
+          echo "mods=$(echo "$mods" | tr '\n' ' ' | sed 's/ $//')" >> "$GITHUB_OUTPUT"
           echo "gomod=$gomod" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
@@ -67,6 +91,77 @@ jobs:
           rc=0
           for m in $MODS; do echo "::group::go vet $m"; (cd "$m" && go vet ./...) || rc=1; echo "::endgroup::"; done
           exit $rc
+      - name: Read .ci/config (parsed safely, never sourced)
+        id: cfg
+        run: |
+          timeout_min=30
+          if [ ! -f .ci/config ]; then
+            echo "::notice::No .ci/config; using defaults."
+          else
+            for key in COVERAGE_MIN EXTRA_BUILD_TAGS INTEGRATION_TIMEOUT_MIN; do
+              val=$(grep -E "^[[:space:]]*${key}[[:space:]]*=" .ci/config | tail -n 1 | tr -d '\r' \
+                | sed -E "s/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/") || true
+              [ -n "$val" ] || continue
+              case "$key" in
+                COVERAGE_MIN) re='^[0-9]+(\.[0-9]+)?$' ;;
+                INTEGRATION_TIMEOUT_MIN) re='^[0-9]{1,3}$' ;;
+                *) re='^[A-Za-z0-9_.,]+( [A-Za-z0-9_.,]+)*$' ;;
+              esac
+              if ! printf '%s\n' "$val" | grep -Eq "$re"; then
+                echo "::warning::.ci/config: ignoring invalid value for $key"
+              elif [ "$key" = INTEGRATION_TIMEOUT_MIN ]; then
+                if [ "$val" -ge 1 ] && [ "$val" -le 360 ]; then timeout_min=$val; else echo "::warning::.ci/config: INTEGRATION_TIMEOUT_MIN must be 1-360; using 30"; fi
+              else
+                echo "$key=$val" >> "$GITHUB_ENV"
+              fi
+            done
+          fi
+          echo "integration_timeout=$timeout_min" >> "$GITHUB_OUTPUT"
+      - name: Install shellcheck and actionlint (checksum-verified)
+        run: |
+          t="$RUNNER_TEMP/tools"; mkdir -p "$t/bin"
+          sc="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl -sSfL -o "$t/$sc" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$sc"
+          echo "${SHELLCHECK_SHA256}  $t/$sc" | sha256sum -c -
+          tar -xJf "$t/$sc" -C "$t/bin" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          al="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
+          curl -sSfL -o "$t/$al" "$base/$al"
+          curl -sSfL -o "$t/actionlint-checksums.txt" "$base/actionlint_${ACTIONLINT_VERSION}_checksums.txt"
+          (cd "$t" && grep " $al\$" actionlint-checksums.txt | sha256sum -c -)
+          tar -xzf "$t/$al" -C "$t/bin" actionlint
+          echo "$t/bin" >> "$GITHUB_PATH"
+      - name: Shell scripts (bash -n + shellcheck)
+        run: |
+          mapfile -d '' -t files < <(git ls-files -z -- '*.sh')
+          if [ "${#files[@]}" -eq 0 ]; then echo "::notice::No tracked *.sh files; skipping shell checks."; exit 0; fi
+          rc=0
+          for f in "${files[@]}"; do bash -n "$f" || rc=1; done
+          shellcheck -S warning "${files[@]}" || rc=1     # honours a .shellcheckrc in the repo
+          exit $rc
+      - name: Workflows (actionlint + shellcheck)
+        run: |
+          mapfile -d '' -t files < <(git ls-files -z -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
+          if [ "${#files[@]}" -eq 0 ]; then echo "::notice::No workflow files; skipping actionlint."; exit 0; fi
+          actionlint "${files[@]}"
+      - name: Dockerfiles (hadolint, checksum-verified)
+        run: |
+          mapfile -d '' -t files < <(git ls-files -z -- ':(glob)**/Dockerfile' ':(glob)**/*.Dockerfile')
+          if [ "${#files[@]}" -eq 0 ]; then echo "::notice::No Dockerfile; skipping hadolint."; exit 0; fi
+          t="$RUNNER_TEMP/hadolint"; mkdir -p "$t"
+          bin="hadolint-linux-x86_64"
+          base="https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}"
+          curl -sSfL -o "$t/$bin" "$base/$bin"
+          curl -sSfL -o "$t/checksums.sha256" "$base/checksums.sha256"
+          (cd "$t" && grep " \*$bin\$" checksums.sha256 | sha256sum -c -)
+          chmod +x "$t/$bin"
+          opts=()
+          if [ -f .hadolint.yaml ]; then opts=(--config .hadolint.yaml); fi
+          "$t/$bin" --failure-threshold warning "${opts[@]}" "${files[@]}"
+      - name: Project lint hook (.ci/lint.sh)
+        run: |
+          if [ -f .ci/lint.sh ]; then bash .ci/lint.sh
+          else echo "::notice::No .ci/lint.sh; skipping project-specific checks."; fi
 
   unit:
     name: 2 Unit tests
@@ -83,6 +178,32 @@ jobs:
           cache-dependency-path: |
             **/go.mod
             **/go.sum
+      - name: Read .ci/config (parsed safely, never sourced)
+        id: cfg
+        run: |
+          timeout_min=30
+          if [ ! -f .ci/config ]; then
+            echo "::notice::No .ci/config; using defaults."
+          else
+            for key in COVERAGE_MIN EXTRA_BUILD_TAGS INTEGRATION_TIMEOUT_MIN; do
+              val=$(grep -E "^[[:space:]]*${key}[[:space:]]*=" .ci/config | tail -n 1 | tr -d '\r' \
+                | sed -E "s/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/") || true
+              [ -n "$val" ] || continue
+              case "$key" in
+                COVERAGE_MIN) re='^[0-9]+(\.[0-9]+)?$' ;;
+                INTEGRATION_TIMEOUT_MIN) re='^[0-9]{1,3}$' ;;
+                *) re='^[A-Za-z0-9_.,]+( [A-Za-z0-9_.,]+)*$' ;;
+              esac
+              if ! printf '%s\n' "$val" | grep -Eq "$re"; then
+                echo "::warning::.ci/config: ignoring invalid value for $key"
+              elif [ "$key" = INTEGRATION_TIMEOUT_MIN ]; then
+                if [ "$val" -ge 1 ] && [ "$val" -le 360 ]; then timeout_min=$val; else echo "::warning::.ci/config: INTEGRATION_TIMEOUT_MIN must be 1-360; using 30"; fi
+              else
+                echo "$key=$val" >> "$GITHUB_ENV"
+              fi
+            done
+          fi
+          echo "integration_timeout=$timeout_min" >> "$GITHUB_OUTPUT"
       - name: Run unit tests (race detector + coverage)
         run: |
           mkdir -p reports; rc=0
@@ -90,6 +211,36 @@ jobs:
             echo "::group::go test $m"
             (cd "$m" && go test -race -cover -coverprofile="$GITHUB_WORKSPACE/reports/cover-$(echo "$m" | tr './' '__').out" ./...) || rc=1
             echo "::endgroup::"
+          done
+          exit $rc
+      - name: Coverage floor (COVERAGE_MIN, per module)
+        run: |
+          if ! awk -v m="${COVERAGE_MIN:-0}" 'BEGIN { exit !(m + 0 > 0) }'; then echo "::notice::COVERAGE_MIN not set; coverage floor off."; exit 0; fi
+          rc=0
+          for m in $MODS; do
+            prof="$GITHUB_WORKSPACE/reports/cover-$(echo "$m" | tr './' '__').out"
+            if [ ! -f "$prof" ]; then echo "::warning::$m: no coverage profile; floor not applied."; continue; fi
+            total=$(cd "$m" && go tool cover -func="$prof" | awk '/^total:/ { gsub("%", "", $NF); print $NF }')
+            if [ -z "$total" ]; then echo "::notice::$m: no statements to cover; floor not applied."; continue; fi
+            if awk -v t="$total" -v min="$COVERAGE_MIN" 'BEGIN { exit !(t + 0 >= min + 0) }'; then
+              echo "$m: coverage ${total}% >= COVERAGE_MIN ${COVERAGE_MIN}%"
+            else
+              echo "::error::$m: coverage ${total}% is below COVERAGE_MIN ${COVERAGE_MIN}%"; rc=1
+            fi
+          done
+          exit $rc
+      - name: Extra build tag sets (EXTRA_BUILD_TAGS)
+        run: |
+          if [ -z "${EXTRA_BUILD_TAGS:-}" ]; then echo "::notice::No EXTRA_BUILD_TAGS in .ci/config; skipping extra tag sets."; exit 0; fi
+          read -ra tagsets <<< "$EXTRA_BUILD_TAGS"
+          read -ra mods <<< "$MODS"
+          rc=0
+          for tags in "${tagsets[@]}"; do
+            for m in "${mods[@]}"; do
+              echo "::group::go vet + go test -race -tags $tags ($m)"
+              (cd "$m" && go vet -tags "$tags" ./... && go test -race -tags "$tags" ./...) || rc=1
+              echo "::endgroup::"
+            done
           done
           exit $rc
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -144,6 +295,17 @@ jobs:
           cache-dependency-path: |
             **/go.mod
             **/go.sum
+      - name: Vulnerabilities and misconfigurations (trivy fs, checksum-verified)
+        run: |
+          # Runs before the gitleaks download so trivy only sees the project. Secrets are gitleaks' job, hence no secret scanner here.
+          t="$RUNNER_TEMP/trivy"; mkdir -p "$t"
+          tgz="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -sSfL -o "$t/$tgz" "$base/$tgz"
+          curl -sSfL -o "$t/checksums.txt" "$base/trivy_${TRIVY_VERSION}_checksums.txt"
+          (cd "$t" && grep " $tgz\$" checksums.txt | sha256sum -c - && tar -xzf "$tgz" trivy)
+          # .trivyignore in the repo root is honoured automatically.
+          "$t/trivy" fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed --no-progress .
       - name: Secrets in git history (gitleaks, checksum-verified)
         run: |
           base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
@@ -174,7 +336,7 @@ jobs:
     name: 5 Integration tests
     needs: [init, unit]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ fromJSON(needs.init.outputs.integration_timeout) }}   # INTEGRATION_TIMEOUT_MIN, default 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -197,15 +359,71 @@ jobs:
                   f.write(f"{k}<<__DOTCLAUDE_EOF__\n{v}\n__DOTCLAUDE_EOF__\n")
           n = sum(1 for k in d if k.upper() != "GITHUB_TOKEN")
           print(f"Loaded {n} secret(s).")'
-      - name: Run integration tests (packages with //go:build integration tests)
+      - name: Read .ci/config (parsed safely, never sourced)
+        id: cfg
         run: |
-          dirs=$(grep -rlE '^//go:build .*\bintegration\b' --include='*_test.go' \
-                   --exclude-dir='.*' --exclude-dir=vendor --exclude-dir=testdata . | xargs -r -n1 dirname | sort -u)
-          [ -n "$dirs" ] || { echo "::notice::No integration tests yet (//go:build integration); skipping."; exit 0; }
+          timeout_min=30
+          if [ ! -f .ci/config ]; then
+            echo "::notice::No .ci/config; using defaults."
+          else
+            for key in COVERAGE_MIN EXTRA_BUILD_TAGS INTEGRATION_TIMEOUT_MIN; do
+              val=$(grep -E "^[[:space:]]*${key}[[:space:]]*=" .ci/config | tail -n 1 | tr -d '\r' \
+                | sed -E "s/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/") || true
+              [ -n "$val" ] || continue
+              case "$key" in
+                COVERAGE_MIN) re='^[0-9]+(\.[0-9]+)?$' ;;
+                INTEGRATION_TIMEOUT_MIN) re='^[0-9]{1,3}$' ;;
+                *) re='^[A-Za-z0-9_.,]+( [A-Za-z0-9_.,]+)*$' ;;
+              esac
+              if ! printf '%s\n' "$val" | grep -Eq "$re"; then
+                echo "::warning::.ci/config: ignoring invalid value for $key"
+              elif [ "$key" = INTEGRATION_TIMEOUT_MIN ]; then
+                if [ "$val" -ge 1 ] && [ "$val" -le 360 ]; then timeout_min=$val; else echo "::warning::.ci/config: INTEGRATION_TIMEOUT_MIN must be 1-360; using 30"; fi
+              else
+                echo "$key=$val" >> "$GITHUB_ENV"
+              fi
+            done
+          fi
+          echo "integration_timeout=$timeout_min" >> "$GITHUB_OUTPUT"
+      - name: Discover integration tests (//go:build integration)
+        id: disc
+        run: |
+          # '.?*' (not '.*'): GNU grep 3.x would otherwise also exclude the starting directory '.' and find nothing.
+          grep -rlE '^//go:build .*\bintegration\b' --include='*_test.go' \
+            --exclude-dir='.?*' --exclude-dir=vendor --exclude-dir=testdata . | xargs -r -n1 dirname | sort -u > "$RUNNER_TEMP/integration-dirs" || true
+          if [ -s "$RUNNER_TEMP/integration-dirs" ]; then echo "found=true" >> "$GITHUB_OUTPUT"
+          else echo "found=false" >> "$GITHUB_OUTPUT"; echo "::notice::No integration tests yet (//go:build integration); skipping."; fi
+      - name: Integration setup hook (.ci/integration-setup.sh)
+        if: steps.disc.outputs.found == 'true'
+        run: |
+          if [ -f .ci/integration-setup.sh ]; then bash .ci/integration-setup.sh
+          else echo "::notice::No .ci/integration-setup.sh; nothing to set up."; fi
+      - name: Run integration tests
+        if: steps.disc.outputs.found == 'true'
+        run: |
+          mapfile -t dirs < "$RUNNER_TEMP/integration-dirs"
           rc=0
           # Running from each package dir lets go pick the right module in a monorepo.
-          for d in $dirs; do echo "::group::integration $d"; (cd "$d" && go test -race -tags integration .) || rc=1; echo "::endgroup::"; done
+          for d in "${dirs[@]}"; do
+            echo "::group::integration $d"
+            (cd "$d" && go test -race -tags integration -timeout "${INTEGRATION_TIMEOUT_MIN:-30}m" .) || rc=1
+            echo "::endgroup::"
+          done
           exit $rc
+      - name: Integration teardown hook (.ci/integration-teardown.sh)
+        if: always() && steps.disc.outputs.found == 'true'
+        run: |
+          if [ -f .ci/integration-teardown.sh ]; then bash .ci/integration-teardown.sh
+          else echo "::notice::No .ci/integration-teardown.sh; nothing to tear down."; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: integration-debug
+          path: |
+            .ci/artifacts/
+            integration-logs/
+          retention-days: 7
+          if-no-files-found: ignore
 
   build:
     name: 6 Build
@@ -232,10 +450,25 @@ jobs:
             echo "::endgroup::"
           done
           exit $rc
-      - name: Build container image
+      - name: Build container images (every tracked Dockerfile)
+        env:
+          REPO: ${{ github.event.repository.name }}
+          SHA: ${{ github.sha }}
         run: |
-          if [ -f Dockerfile ]; then docker build -t "${{ github.event.repository.name }}:${{ github.sha }}" .
-          else echo "::notice::No Dockerfile; skipping image build."; fi
+          mapfile -d '' -t files < <(git ls-files -z -- ':(glob)**/Dockerfile' ':(glob)**/*.Dockerfile')
+          if [ "${#files[@]}" -eq 0 ]; then echo "::notice::No Dockerfile; skipping image build."; exit 0; fi
+          rc=0
+          for f in "${files[@]}"; do
+            dir=$(dirname "$f"); file=$(basename "$f")
+            name="$REPO"                                   # root Dockerfile: <repo>:<sha>; otherwise <repo>-<dir>:<sha>
+            if [ "$dir" != "." ]; then name="$name-$dir"; fi
+            if [ "$file" != "Dockerfile" ]; then name="$name-${file%.Dockerfile}"; fi
+            tag=$(printf '%s' "$name" | tr 'A-Z/' 'a-z-' | tr -c 'a-z0-9_.-' '-')
+            echo "::group::docker build $f -> $tag:$SHA"
+            docker build -f "$f" -t "$tag:$SHA" "$dir" || rc=1
+            echo "::endgroup::"
+          done
+          exit $rc
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
