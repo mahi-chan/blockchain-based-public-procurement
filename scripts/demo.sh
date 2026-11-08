@@ -4,8 +4,8 @@
 # Brings the Fabric network up (network/network.sh), deploys the chaincode built
 # with the demo time scale (1 day = 5 s), then drives two tenders through the
 # life cycle with the pcbd CLI:
-#   DEMO-A  5 sealed bids (encrypted packages in IPFS, tender opening key split 3-of-5), opening,
-#           B004 revealed by the opening committee from 3 partial decryptions, B005 reveals a wrong price,
+#   DEMO-A  5 sealed bids (encrypted packages in IPFS, tender opening key split 4-of-5), opening,
+#           B004 revealed by the opening committee from 4 partial decryptions, B005 reveals a wrong price,
 #           evaluation, award, contract, payment
 #   DEMO-B  a single bid (red flags)
 # Safe to re-run: it starts with `network.sh down` and wipes ./.pcbd and ./opening-shares/DEMO-A.
@@ -132,19 +132,20 @@ bid() {
 # submit only the commitment and the package CID.
 sealed_bid() {
   local t=$1 who=$2 price=$3 out
-  out=$(pc "$who" bid seal --tender "$t" --price "$price" --pub "$PUB_A")
+  out=$(pc "$who" bid seal --tender "$t" --price "$price" --pub "$PUB_A" --doc-cid "$DOC_CID_A")
   LAST_COMMIT=$(sed -n 's/^commitment=//p' <<<"$out")
   [ -n "$LAST_COMMIT" ] || die "bid seal printed no commitment: $out"
   pc "$who" bid submit --tender "$t" >/dev/null
   echo "    $who submitted a sealed, encrypted bid (package $(sed -n 's/^cid=//p' <<<"$out"))"
 }
 
-say "Dealer splits the DEMO-A opening key 3-of-5 (3 LGED TOC members, 1 BPPA, 1 CAG) and LGED puts it in the tender document"
-pc lged/pe1 opening keygen --tender DEMO-A --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag \
-  --threshold 3 --out "$SHARES"
+say "A neutral dealer (BPPA registrar, not the procuring entity) splits the DEMO-A opening key 4-of-5 (3 LGED TOC members, 1 BPPA, 1 CAG: the PE alone cannot reach 4) and LGED puts it in the tender document"
+pc bppa/registrar1 opening keygen --tender DEMO-A --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag \
+  --threshold 4 --out "$SHARES"
 [ "$(stat -c %a "$SHARES")" = "700" ] || die "opening share directory is not 0700"
 doc_out=$(pc lged/pe1 tender doc --tender DEMO-A --title "Demo road DEMO-A" --method RFQ --opening-pub "$PUB_A")
 DOC_HASH_A=$(sed -n 's/^docHash=//p' <<<"$doc_out")
+DOC_CID_A=$(sed -n 's/^cid=//p' <<<"$doc_out")
 case "$DOC_HASH_A" in
   *[!0-9a-f]* | '') die "tender doc printed no valid docHash: $doc_out" ;;
 esac
@@ -162,7 +163,7 @@ sealed_bid DEMO-A bppa/bidder3 700000
 sealed_bid DEMO-A bppa/bidder4 900000
 sealed_bid DEMO-A bppa/bidder5 1100000
 say "A bidder who re-runs 'bid seal' for the same tender is refused (the salt of the bid on chain must not be lost)"
-if again=$(pc bppa/bidder1 bid seal --tender DEMO-A --price 1 --pub "$PUB_A" 2>&1); then die "second bid seal was accepted"; fi
+if again=$(pc bppa/bidder1 bid seal --tender DEMO-A --price 1 --pub "$PUB_A" --doc-cid "$DOC_CID_A" 2>&1); then die "second bid seal was accepted"; fi
 case "$again" in
   *"secret already exists"*) echo "    ok: second bid seal refused: $again" ;;
   *) die "unexpected message from the second bid seal: $again" ;;
@@ -191,7 +192,7 @@ included=$(pc civil/public verify-bid --tender DEMO-A --commitment "$COMMIT_B001
 expect "$included" "included: true" "B001 bid on the public seal"
 
 say "An opening-key holder tries a partial decryption before the tender is OPENED and is refused"
-early=$(pc lged/toc1 opening partial --tender DEMO-A --bidder B004 --share "$SHARES/share-lged-toc1.json" 2>&1 || true)
+early=$(pc lged/toc1 opening partial --tender DEMO-A --bidder B004 --share "$SHARES/lged-toc1.share.json" 2>&1 || true)
 expect "$early" "ERROR: tender DEMO-A is CLOSED, opening needs OPENED" "opening partial before OPENED"
 echo "    opening partial before OPENED refused: $early"
 
@@ -204,13 +205,13 @@ tender_a=$(pc civil/public query GetTender DEMO-A)
 status=$(jq -r .status <<<"$tender_a")
 expect "$status" "OPENED" "DEMO-A status after 3 approvals"
 
-# toc_partials <bidder>: partial decryptions of the bidder's package by lged/toc1, bppa/toc-bppa and cag/toc-cag
+# toc_partials <bidder>: partial decryptions of the bidder's package by lged/toc1, lged/toc2, bppa/toc-bppa and cag/toc-cag (4 of 5)
 # (partials are group elements, not secrets); prints the comma separated file list.
 toc_partials() {
   local bidder=$1 list="" holder f
-  for holder in lged/toc1 bppa/toc-bppa cag/toc-cag; do
+  for holder in lged/toc1 lged/toc2 bppa/toc-bppa cag/toc-cag; do
     f="$TMPD/$bidder-${holder//\//-}.partial.json"
-    pc "$holder" opening partial --tender DEMO-A --bidder "$bidder" --share "$SHARES/share-${holder//\//-}.json" >"$f"
+    pc "$holder" opening partial --tender DEMO-A --bidder "$bidder" --share "$SHARES/${holder//\//-}.share.json" >"$f"
     list="$list${list:+,}$f"
   done
   printf '%s' "$list"
@@ -223,26 +224,26 @@ planned_price() { case "$1" in B001) echo 950000 ;; B002) echo 1200000 ;; B003) 
 for n in 1 2 3; do
   b="B00$n"
   want=$(planned_price "$b")
-  dec=$(pc lged/toc1 opening reveal --tender DEMO-A --bidder "$b" --pub "$PUB_A" --partials "$(toc_partials "$b")" --dry-run)
-  expect "$dec" "decrypted price=$want" "$b package decrypted with 3 of 5 partials"
+  dec=$(pc lged/toc1 opening reveal --tender DEMO-A --bidder "$b" --pub "$PUB_A" --doc-cid "$DOC_CID_A" --partials "$(toc_partials "$b")" --dry-run)
+  expect "$dec" "decrypted price=$want" "$b package decrypted with 4 of 5 partials"
   r=$(pc "bppa/bidder$n" reveal --tender DEMO-A)
   expect "$r" "REVEALED" "$b reveal"
   expect "$(chain_price "$b")" "$want" "$b price on chain equals the decrypted price"
 done
 
-say "B004 does not reveal: the opening committee reveals it from 3 partial decryptions (lged/toc1, bppa/toc-bppa, cag/toc-cag)"
-toc_out=$(pc lged/toc1 opening reveal --tender DEMO-A --bidder B004 --pub "$PUB_A" --partials "$(toc_partials B004)")
+say "B004 does not reveal: the opening committee reveals it from 4 partial decryptions (lged/toc1, lged/toc2, bppa/toc-bppa, cag/toc-cag)"
+toc_out=$(pc lged/toc1 opening reveal --tender DEMO-A --bidder B004 --pub "$PUB_A" --doc-cid "$DOC_CID_A" --partials "$(toc_partials B004)")
 expect "$toc_out" "status=REVEALED price=900000" "B004 TOC reveal"
 expect "$(chain_price B004)" "900000" "B004 price on chain equals the decrypted price"
 echo "    TOC revealed B004 price=$(chain_price B004)"
 
-say "Fewer than 3 partials cannot open a package (B005 is still sealed)"
-two=$(pc lged/toc1 opening partial --tender DEMO-A --bidder B005 --share "$SHARES/share-lged-toc1.json" >"$TMPD/b5-1.json" \
-  && pc cag/toc-cag opening partial --tender DEMO-A --bidder B005 --share "$SHARES/share-cag-toc-cag.json" >"$TMPD/b5-2.json" \
-  && pc lged/toc1 opening reveal --tender DEMO-A --bidder B005 --pub "$PUB_A" --partials "$TMPD/b5-1.json,$TMPD/b5-2.json" --dry-run 2>&1 || true)
-case "$two" in
-  *"need 3 distinct partials, got 2"*) echo "    ok: $two" ;;
-  *) die "two partials were not refused as expected: $two" ;;
+say "The procuring entity's three TOC members (3 partials, all LGED) cannot open a package (B005 is still sealed)"
+three=$(for u in toc1 toc2 toc3; do pc "lged/$u" opening partial --tender DEMO-A --bidder B005 --share "$SHARES/lged-$u.share.json" >"$TMPD/b5-$u.json" || exit 1; done \
+  && pc lged/toc1 opening reveal --tender DEMO-A --bidder B005 --pub "$PUB_A" --doc-cid "$DOC_CID_A" \
+    --partials "$TMPD/b5-toc1.json,$TMPD/b5-toc2.json,$TMPD/b5-toc3.json" --dry-run 2>&1 || true)
+case "$three" in
+  *"need 4 distinct partials, got 3"*) echo "    ok: $three" ;;
+  *) die "three LGED partials were not refused as expected: $three" ;;
 esac
 
 say "B005 reveals a wrong price itself and is marked INVALID"

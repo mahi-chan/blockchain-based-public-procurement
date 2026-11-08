@@ -390,6 +390,9 @@ check("bash -n scripts/demo.sh", r.returncode == 0, r.stderr)
 dtxt = open(demo).read()
 check("demo.sh uses the Phase 5 commands (keygen, tender doc, bid seal/submit, opening partial/reveal)",
       all(x in dtxt for x in ["opening keygen", "tender doc", "bid seal", "bid submit", "opening partial", "opening reveal"]))
+check("demo.sh runs the dealer as a neutral org, not the PE", re.search(r"pc (bppa/registrar1|cag/auditor1) opening keygen", dtxt) is not None
+      and "lged/pe1 opening keygen" not in dtxt)
+check("demo.sh uses threshold 4 and --doc-cid", "--threshold 4" in dtxt and "--doc-cid" in dtxt)
 check("demo.sh keeps set -euo pipefail", "set -euo pipefail" in dtxt)
 
 print(f"\n{passed} passed, {len(failures)} failed")

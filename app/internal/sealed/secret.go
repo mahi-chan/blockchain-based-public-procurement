@@ -45,7 +45,7 @@ func checkDirMode(dir string) error {
 		return err
 	}
 	if st.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("secret directory %s has group/world permissions %v; run chmod 700 on it or choose another --secrets directory", dir, st.Mode().Perm())
+		return fmt.Errorf("the directory %s (it holds bid secrets or opening-key shares) has group/world permissions %v; run chmod 700 %s or choose another directory", dir, st.Mode().Perm(), dir)
 	}
 	return nil
 }
@@ -161,7 +161,7 @@ func ReadPrivateFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	if st.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("%s has group/world permissions %v; run chmod 600 on it", path, st.Mode().Perm())
+		return nil, fmt.Errorf("the share/secret file %s has group/world permissions %v; run chmod 600 %s", path, st.Mode().Perm(), path)
 	}
 	return os.ReadFile(path)
 }

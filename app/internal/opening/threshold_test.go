@@ -2,6 +2,8 @@ package opening
 
 import (
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -28,7 +30,7 @@ func kpoint(t *testing.T, pub PublicKey) (k, s []byte) {
 
 func setup(t *testing.T) (PublicKey, []Share, []byte, []byte) {
 	t.Helper()
-	pub, shares, err := Generate("T-1", holders, 3)
+	pub, shares, err := Generate("T-1", holders, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,21 +54,23 @@ func partials(t *testing.T, shares []Share, k []byte, idx ...int) []Partial {
 func TestAnyThreeOfFiveRecoverS(t *testing.T) {
 	pub, shares, k, want := setup(t)
 	n := 0
-	for a := 0; a < 5; a++ {
-		for b := a + 1; b < 5; b++ {
-			for c := b + 1; c < 5; c++ {
-				got, err := Combine(pub, k, partials(t, shares, k, a, b, c))
-				if err != nil {
-					t.Fatalf("subset %d%d%d: %v", a, b, c, err)
-				}
-				if hex.EncodeToString(got) != hex.EncodeToString(want) {
-					t.Fatalf("subset %d%d%d recovered a different S", a, b, c)
-				}
-				n++
+	for skip := 0; skip < 5; skip++ { // every 4-subset = all but one holder
+		var idx []int
+		for i := 0; i < 5; i++ {
+			if i != skip {
+				idx = append(idx, i)
 			}
 		}
+		got, err := Combine(pub, k, partials(t, shares, k, idx...))
+		if err != nil {
+			t.Fatalf("subset %v: %v", idx, err)
+		}
+		if hex.EncodeToString(got) != hex.EncodeToString(want) {
+			t.Fatalf("subset %v recovered a different S", idx)
+		}
+		n++
 	}
-	if n != 10 {
+	if n != 5 {
 		t.Fatalf("tested %d subsets", n)
 	}
 }
@@ -81,9 +85,12 @@ func TestCombineOrderAndSurplusDoNotMatter(t *testing.T) {
 
 func TestCombineNeedsThreshold(t *testing.T) {
 	pub, shares, k, _ := setup(t)
-	_, err := Combine(pub, k, partials(t, shares, k, 0, 1))
-	if err == nil || !strings.Contains(err.Error(), "need 3") {
-		t.Fatalf("want error with 'need 3', got %v", err)
+	// three partials are refused, including the three LGED (procuring entity) holders
+	for _, idx := range [][]int{{0, 1}, {0, 1, 2}, {0, 3, 4}} {
+		_, err := Combine(pub, k, partials(t, shares, k, idx...))
+		if err == nil || !strings.Contains(err.Error(), "need 4") {
+			t.Fatalf("%v: want error with 'need 4', got %v", idx, err)
+		}
 	}
 	if _, err := Combine(pub, k, nil); err == nil {
 		t.Fatal("no partials must fail")
@@ -92,7 +99,7 @@ func TestCombineNeedsThreshold(t *testing.T) {
 
 func TestCombineRejectsDuplicateIndex(t *testing.T) {
 	pub, shares, k, _ := setup(t)
-	ps := partials(t, shares, k, 1, 1, 2) // index 1 twice: only two distinct shares
+	ps := partials(t, shares, k, 1, 1, 2, 3) // index 1 twice: only two distinct shares
 	_, err := Combine(pub, k, ps)
 	if err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Fatalf("want duplicate error, got %v", err)
@@ -101,7 +108,7 @@ func TestCombineRejectsDuplicateIndex(t *testing.T) {
 
 func TestCombineRejectsDuplicateHolder(t *testing.T) {
 	pub, shares, k, _ := setup(t)
-	ps := partials(t, shares, k, 0, 1, 2)
+	ps := partials(t, shares, k, 0, 1, 2, 3)
 	ps[2].Holder = ps[0].Holder // same holder presenting a second index
 	_, err := Combine(pub, k, ps)
 	if err == nil || !strings.Contains(err.Error(), "duplicate holder") {
@@ -111,7 +118,7 @@ func TestCombineRejectsDuplicateHolder(t *testing.T) {
 
 func TestCombineRejectsHolderIndexMismatch(t *testing.T) {
 	pub, shares, k, _ := setup(t)
-	ps := partials(t, shares, k, 0, 1, 2)
+	ps := partials(t, shares, k, 0, 1, 2, 3)
 	ps[0].Holder = "mallory/x"
 	if _, err := Combine(pub, k, ps); err == nil || !strings.Contains(err.Error(), "holder") {
 		t.Fatalf("want holder error, got %v", err)
@@ -120,12 +127,12 @@ func TestCombineRejectsHolderIndexMismatch(t *testing.T) {
 
 func TestCombineRejectsTenderMismatchAndBadIndex(t *testing.T) {
 	pub, shares, k, _ := setup(t)
-	ps := partials(t, shares, k, 0, 1, 2)
+	ps := partials(t, shares, k, 0, 1, 2, 3)
 	ps[1].TenderID = "OTHER"
 	if _, err := Combine(pub, k, ps); err == nil || !strings.Contains(err.Error(), "tender") {
 		t.Fatalf("want tender mismatch, got %v", err)
 	}
-	ps = partials(t, shares, k, 0, 1, 2)
+	ps = partials(t, shares, k, 0, 1, 2, 3)
 	ps[2].Index = 7
 	if _, err := Combine(pub, k, ps); err == nil || !strings.Contains(err.Error(), "index") {
 		t.Fatalf("want index error, got %v", err)
@@ -136,7 +143,7 @@ func TestWrongPartialGivesDifferentS(t *testing.T) {
 	// Without a correctness proof a bad partial is not detected by Combine; it must
 	// at least not yield the true S (the GCM tag then rejects the package).
 	pub, shares, k, want := setup(t)
-	ps := partials(t, shares, k, 0, 1, 2)
+	ps := partials(t, shares, k, 0, 1, 2, 3)
 	other, _ := kpoint(t, pub)
 	bad, err := PartialDecrypt(shares[2], other)
 	if err != nil {
@@ -152,18 +159,16 @@ func TestWrongPartialGivesDifferentS(t *testing.T) {
 	}
 }
 
-func TestTwoSharesRevealNothingUsable(t *testing.T) {
-	// Lagrange interpolation over only 2 points (threshold lowered by an attacker
-	// editing the public key) must not give S.
-	pub, shares, k, want := setup(t)
+func TestLoweredThresholdInPublicKeyIsRefused(t *testing.T) {
+	// An attacker lowering the threshold in a copy of the public key to 3 must not
+	// get S from three partials (and the LGED-only composition is refused outright).
+	pub, shares, k, _ := setup(t)
 	forged := pub
-	forged.Threshold = 2
-	got, err := Combine(forged, k, partials(t, shares, k, 0, 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if hex.EncodeToString(got) == hex.EncodeToString(want) {
-		t.Fatal("2 shares recovered S")
+	forged.Threshold = 3
+	for _, idx := range [][]int{{0, 1, 2}, {0, 3, 4}} {
+		if _, err := Combine(forged, k, partials(t, shares, k, idx...)); err == nil {
+			t.Fatalf("forged threshold 3 accepted with %v", idx)
+		}
 	}
 }
 
@@ -176,7 +181,7 @@ func TestGenerateRejectsBadThreshold(t *testing.T) {
 }
 
 func TestGenerateRejectsBadInput(t *testing.T) {
-	if _, _, err := Generate("", holders, 3); err == nil {
+	if _, _, err := Generate("", holders, 4); err == nil {
 		t.Error("empty tender ID must fail")
 	}
 	if _, _, err := Generate("T-1", []string{"a", "b", "a"}, 2); err == nil {
@@ -188,11 +193,11 @@ func TestGenerateRejectsBadInput(t *testing.T) {
 }
 
 func TestGenerateShape(t *testing.T) {
-	pub, shares, err := Generate("T-1", holders, 3)
+	pub, shares, err := Generate("T-1", holders, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pub.TenderID != "T-1" || pub.Threshold != 3 || pub.N != 5 || len(shares) != 5 || len(pub.Holders) != 5 {
+	if pub.TenderID != "T-1" || pub.Threshold != 4 || pub.N != 5 || len(shares) != 5 || len(pub.Holders) != 5 {
 		t.Fatalf("bad shape: %+v", pub)
 	}
 	seen := map[string]bool{}
@@ -211,7 +216,7 @@ func TestGenerateShape(t *testing.T) {
 }
 
 func TestShareStringHidesScalar(t *testing.T) {
-	_, shares, _ := Generate("T-1", holders, 3)
+	_, shares, _ := Generate("T-1", holders, 4)
 	if strings.Contains(shares[0].String(), shares[0].Scalar) {
 		t.Fatal("Share.String leaks the scalar")
 	}
@@ -266,20 +271,60 @@ func TestCombineRejectsBadPublicKey(t *testing.T) {
 	pub, shares, k, _ := setup(t)
 	bad := pub
 	bad.Threshold = 9
-	if _, err := Combine(bad, k, partials(t, shares, k, 0, 1, 2)); err == nil {
+	if _, err := Combine(bad, k, partials(t, shares, k, 0, 1, 2, 3)); err == nil {
 		t.Error("threshold > N accepted")
 	}
 	bad = pub
 	bad.Holders = bad.Holders[:2]
-	if _, err := Combine(bad, k, partials(t, shares, k, 0, 1, 2)); err == nil {
+	if _, err := Combine(bad, k, partials(t, shares, k, 0, 1, 2, 3)); err == nil {
 		t.Error("holder list of wrong length accepted")
 	}
-	if _, err := Combine(pub, []byte{1}, partials(t, shares, k, 0, 1, 2)); err == nil {
+	if _, err := Combine(pub, []byte{1}, partials(t, shares, k, 0, 1, 2, 3)); err == nil {
 		t.Error("bad K accepted")
 	}
-	ps := partials(t, shares, k, 0, 1, 2)
+	ps := partials(t, shares, k, 0, 1, 2, 3)
 	ps[1].D = "zz"
 	if _, err := Combine(pub, k, ps); err == nil {
 		t.Error("bad D accepted")
+	}
+}
+
+func TestGenerateRejectsOrganisationWithThresholdShares(t *testing.T) {
+	// three LGED holders with t=3: the procuring entity alone could open every bid
+	if _, _, err := Generate("T-1", holders, 3); err == nil || !strings.Contains(err.Error(), `"lged"`) {
+		t.Fatalf("want lged composition error, got %v", err)
+	}
+	if _, _, err := Generate("T-1", holders, 2); err == nil {
+		t.Error("t=2 with 3 LGED holders accepted")
+	}
+	if _, _, err := Generate("T-1", holders, 4); err != nil {
+		t.Errorf("4-of-5 must be accepted: %v", err)
+	}
+	// a hand-edited public key with a weak composition is refused by the parser
+	pub, _, _ := Generate("T-1", holders, 4)
+	pub.Threshold = 3
+	b, _ := json.Marshal(pub)
+	if _, err := ParsePublicKey(b); err == nil {
+		t.Error("ParsePublicKey accepted a key where one org holds t shares")
+	}
+}
+
+func TestGenerateRejectsTooManyHolders(t *testing.T) {
+	var hs []string
+	for i := 0; i <= MaxHolders; i++ {
+		hs = append(hs, fmt.Sprintf("o%d/u", i))
+	}
+	if _, _, err := Generate("T", hs, 3); err == nil {
+		t.Error("too many holders accepted")
+	}
+}
+
+func TestParseShareBoundsIndex(t *testing.T) {
+	_, shares, _ := Generate("T-1", holders, 4)
+	s := shares[0]
+	s.Index = MaxHolders
+	b, _ := json.Marshal(s)
+	if _, err := ParseShare(b); err == nil {
+		t.Error("out-of-range index accepted")
 	}
 }

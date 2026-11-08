@@ -7,17 +7,17 @@ import (
 )
 
 func TestParsePublicKeyRoundTripAndValidation(t *testing.T) {
-	pub, _, _ := Generate("T-1", holders, 3)
+	pub, _, _ := Generate("T-1", holders, 4)
 	b, _ := json.Marshal(pub)
 	got, err := ParsePublicKey(b)
-	if err != nil || got.Pub != pub.Pub || got.Threshold != 3 {
+	if err != nil || got.Pub != pub.Pub || got.Threshold != 4 {
 		t.Fatalf("%+v %v", got, err)
 	}
 	bad := map[string]string{
 		"not json":      `{`,
 		"unknown field": `{"tenderID":"T","extra":1}`,
 		"bad point":     `{"tenderID":"T","threshold":3,"n":5,"pub":"00","holders":["a","b","c","d","e"]}`,
-		"bad threshold": strings.Replace(string(b), `"threshold":3`, `"threshold":1`, 1),
+		"bad threshold": strings.Replace(string(b), `"threshold":4`, `"threshold":1`, 1),
 		"trailing data": string(b) + `{}`,
 	}
 	for name, in := range bad {

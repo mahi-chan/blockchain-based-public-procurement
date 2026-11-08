@@ -55,11 +55,30 @@ func keygen(t *testing.T, h *harness, tender string) string {
 	if code != 0 {
 		t.Fatalf("keygen: %d %s %s", code, so, se)
 	}
+	// publish the tender document and let the fake chain hold its hash
+	code, so, se = h.run("tender", "doc", "--tender", tender, "--title", "Road", "--method", "RFQ", "--opening-pub", filepath.Join(out, "public.json"))
+	if code != 0 {
+		t.Fatalf("tender doc: %d %s %s", code, so, se)
+	}
+	for _, l := range strings.Split(so, "\n") {
+		if v, ok := strings.CutPrefix(l, "cid="); ok {
+			h.docCID = v
+		}
+		if v, ok := strings.CutPrefix(l, "docHash="); ok {
+			h.docHash = v
+		}
+	}
+	setStatus(h, "PUBLISHED")
 	return out
 }
 
+// setStatus makes the fake chain report the tender in the given status, with the published docHash.
+func setStatus(h *harness, status string) {
+	h.ledger.results["GetTender"] = fmt.Sprintf(`{"status":%q,"docHash":%q}`, status, h.docHash)
+}
+
 func shareFile(dir, holder string) string {
-	return filepath.Join(dir, "share-"+strings.Replace(holder, "/", "-", 1)+".json")
+	return filepath.Join(dir, strings.Replace(holder, "/", "-", 1)+".share.json")
 }
 
 func TestKeygenWritesPrivateSharesWithoutIdentity(t *testing.T) {
@@ -121,6 +140,8 @@ func TestKeygenRejectsBadArguments(t *testing.T) {
 		{"--tender", "T1"},
 		{"--holders", holderList},
 		{"--tender", "T1", "--holders", "lged/toc1,lged/toc2", "--threshold", "3"},
+		{"--tender", "T1", "--holders", holderList, "--threshold", "3"}, // 3 LGED holders could open alone
+		{"--tender", "T1", "--holders", "lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa", "--threshold", "3"},
 		{"--tender", "T1", "--holders", "lged/toc1,lged/toc2,lged/toc3", "--threshold", "1"},
 		{"--tender", "T1", "--holders", "../etc/passwd,lged/toc2,lged/toc3"},
 		{"--tender", "T1", "--holders", "nowhere/toc1,lged/toc2,lged/toc3"},
@@ -204,7 +225,7 @@ func TestTenderDocRejectsWrongTenderAndBadInput(t *testing.T) {
 func sealBid(t *testing.T, h *harness, tender, bidder string, price int, pub string) sealed.Secret {
 	t.Helper()
 	h.attrs["bidderId"] = bidder
-	code, out, se := h.run("--as", "bppa/bid-"+bidder, "bid", "seal", "--tender", tender, "--price", fmt.Sprint(price), "--pub", pub)
+	code, out, se := h.run("--as", "bppa/bid-"+bidder, "bid", "seal", "--tender", tender, "--price", fmt.Sprint(price), "--pub", pub, "--doc-cid", h.docCID)
 	if code != 0 {
 		t.Fatalf("seal: %d %s %s", code, out, se)
 	}
@@ -219,7 +240,7 @@ func TestBidSealStoresEncryptedPackageAndSecret(t *testing.T) {
 	h := newSealedHarness(t)
 	pub := filepath.Join(keygen(t, h, "T1"), "public.json")
 	h.attrs["bidderId"] = "B004"
-	code, out, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "900000", "--pub", pub)
+	code, out, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "900000", "--pub", pub, "--doc-cid", h.docCID)
 	if code != 0 {
 		t.Fatalf("%d %s %s", code, out, se)
 	}
@@ -247,7 +268,7 @@ func TestBidSealRefusesToOverwriteSecretCLI(t *testing.T) {
 	pub := filepath.Join(keygen(t, h, "T1"), "public.json")
 	first := sealBid(t, h, "T1", "B004", 900000, pub)
 	adds := h.store.adds
-	code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "800000", "--pub", pub)
+	code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "800000", "--pub", pub, "--doc-cid", h.docCID)
 	if code != 1 || !strings.Contains(se, "secret already exists") {
 		t.Fatalf("exit %d: %s", code, se)
 	}
@@ -258,7 +279,7 @@ func TestBidSealRefusesToOverwriteSecretCLI(t *testing.T) {
 	if again != first {
 		t.Fatal("secret changed despite refusal")
 	}
-	if code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "800000", "--pub", pub, "--force"); code != 0 {
+	if code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "800000", "--pub", pub, "--doc-cid", h.docCID, "--force"); code != 0 {
 		t.Fatalf("--force: %d %s", code, se)
 	}
 	if now, _ := sealed.LoadSecret(h.secrets, "T1", "B004"); now.Price != 800000 {
@@ -269,17 +290,17 @@ func TestBidSealRefusesToOverwriteSecretCLI(t *testing.T) {
 func TestBidSealRejectsWrongTenderKeyBadPriceIPFSDown(t *testing.T) {
 	h := newSealedHarness(t)
 	pub := filepath.Join(keygen(t, h, "T1"), "public.json")
-	if code, _, se := h.run("--as", "bppa/b", "bid", "seal", "--tender", "T2", "--price", "5", "--pub", pub); code != 1 || !strings.Contains(se, "tender") {
+	if code, _, se := h.run("--as", "bppa/b", "bid", "seal", "--tender", "T2", "--price", "5", "--pub", pub, "--doc-cid", h.docCID); code != 1 || !strings.Contains(se, "tender") {
 		t.Fatalf("%d %s", code, se)
 	}
-	if code, _, _ := h.run("--as", "bppa/b", "bid", "seal", "--tender", "T1", "--price", "0", "--pub", pub); code != 2 {
+	if code, _, _ := h.run("--as", "bppa/b", "bid", "seal", "--tender", "T1", "--price", "0", "--pub", pub, "--doc-cid", h.docCID); code != 2 {
 		t.Error("zero price must be a usage error")
 	}
 	if code, _, _ := h.run("--as", "bppa/b", "bid", "seal", "--tender", "T1"); code != 2 {
 		t.Error("missing --pub must be a usage error")
 	}
 	h.store.addErr = errors.New("ipfs down")
-	if code, _, se := h.run("--as", "bppa/b", "bid", "seal", "--tender", "T1", "--price", "5", "--pub", pub); code != 1 || !strings.Contains(se, "ipfs down") {
+	if code, _, se := h.run("--as", "bppa/b", "bid", "seal", "--tender", "T1", "--price", "5", "--pub", pub, "--doc-cid", h.docCID); code != 1 || !strings.Contains(se, "ipfs down") {
 		t.Fatalf("%d %s", code, se)
 	}
 	if ok, _ := sealed.SecretExists(h.secrets, "T1", "B001"); ok {
@@ -287,7 +308,7 @@ func TestBidSealRejectsWrongTenderKeyBadPriceIPFSDown(t *testing.T) {
 	}
 	h.store.addErr = nil
 	delete(h.attrs, "bidderId")
-	if code, _, _ := h.run("--as", "bppa/b", "bid", "seal", "--tender", "T1", "--price", "5", "--pub", pub); code != 1 {
+	if code, _, _ := h.run("--as", "bppa/b", "bid", "seal", "--tender", "T1", "--price", "5", "--pub", pub, "--doc-cid", h.docCID); code != 1 {
 		t.Error("missing bidderId attribute must fail")
 	}
 }
@@ -349,7 +370,7 @@ func newOpened(t *testing.T, status string) *openedFixture {
 	dir := keygen(t, h, "T1")
 	pub := filepath.Join(dir, "public.json")
 	sec := sealBid(t, h, "T1", "B004", 900000, pub)
-	h.ledger.results["GetTender"] = `{"status":"` + status + `"}`
+	setStatus(h, status)
 	setBid(h, sec, "COMMITTED")
 	return &openedFixture{h: h, dir: dir, pub: pub, sec: sec, tmp: t.TempDir()}
 }
@@ -383,7 +404,7 @@ func (f *openedFixture) partials(t *testing.T, holders ...string) string {
 }
 
 func (f *openedFixture) reveal(extra ...string) (int, string, string) {
-	args := append([]string{"--as", "lged/toc1", "opening", "reveal", "--tender", "T1", "--bidder", "B004", "--pub", f.pub}, extra...)
+	args := append([]string{"--as", "lged/toc1", "opening", "reveal", "--tender", "T1", "--bidder", "B004", "--pub", f.pub, "--doc-cid", f.h.docCID}, extra...)
 	return f.h.run(args...)
 }
 
@@ -410,8 +431,8 @@ func TestOpeningPartialRefusedBeforeOpened(t *testing.T) {
 
 func TestOpeningRevealRefusedBeforeOpenedAndNothingSubmitted(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag")
-	f.h.ledger.results["GetTender"] = `{"status":"CLOSED"}` // the guard is checked at combine time too
+	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
+	setStatus(f.h, "CLOSED") // the guard is checked at combine time too
 	code, _, se := f.reveal("--partials", partials)
 	if code != 1 || !strings.Contains(se, "tender T1 is CLOSED, opening needs OPENED") {
 		t.Fatalf("%d %s", code, se)
@@ -432,7 +453,7 @@ func TestOpeningPartialAllowedAfterOpenedStatuses(t *testing.T) {
 
 func TestOpeningRevealThreeHoldersRevealsOnChain(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag")
+	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
 	f.h.ledger.results["RevealBid"] = "REVEALED\n"
 	code, out, se := f.reveal("--partials", partials)
 	if code != 0 {
@@ -453,9 +474,9 @@ func TestOpeningRevealThreeHoldersRevealsOnChain(t *testing.T) {
 	}
 }
 
-func TestOpeningRevealAnyThreeOfFive(t *testing.T) {
+func TestOpeningRevealAnyFourOfFive(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc3", "lged/toc2", "bppa/toc-bppa")
+	partials := f.partials(t, "lged/toc3", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
 	f.h.ledger.results["RevealBid"] = "REVEALED"
 	if code, out, se := f.reveal("--partials", partials); code != 0 {
 		t.Fatalf("%d %s %s", code, out, se)
@@ -466,7 +487,7 @@ func TestOpeningRevealTwoPartialsFails(t *testing.T) {
 	f := newOpened(t, "OPENED")
 	partials := f.partials(t, "lged/toc1", "cag/toc-cag")
 	code, _, se := f.reveal("--partials", partials)
-	if code != 1 || !strings.Contains(se, "need 3") {
+	if code != 1 || !strings.Contains(se, "need 4") {
 		t.Fatalf("%d %s", code, se)
 	}
 	if len(submits(f.h, "RevealBid")) != 0 {
@@ -486,7 +507,7 @@ func TestOpeningRevealDuplicatePartialFails(t *testing.T) {
 
 func TestOpeningRevealWrongPartialDoesNotRevealGarbage(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	p := strings.Split(f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag"), ",")
+	p := strings.Split(f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag"), ",")
 	// replace the third partial by one for a different package (same holder, wrong point)
 	sec2 := sealBidAs(t, f, "B003", 700000)
 	_ = sec2
@@ -494,7 +515,7 @@ func TestOpeningRevealWrongPartialDoesNotRevealGarbage(t *testing.T) {
 	if code != 0 {
 		t.Fatal(se)
 	}
-	p[2] = other
+	p[3] = other
 	code, _, se = f.reveal("--partials", strings.Join(p, ","))
 	if code != 1 || !strings.Contains(se, "package authentication failed") {
 		t.Fatalf("%d %s", code, se)
@@ -525,7 +546,7 @@ func (f *openedFixture) partialFor(t *testing.T, holder, bidder string) (string,
 
 func TestOpeningRevealRefusesCommitmentMismatch(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag")
+	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
 	bad := f.sec
 	bad.Commitment = strings.Repeat("0", 64) // the chain holds a different commitment than the package
 	setBid(f.h, bad, "COMMITTED")
@@ -540,7 +561,7 @@ func TestOpeningRevealRefusesCommitmentMismatch(t *testing.T) {
 
 func TestOpeningRevealDryRunAndAlreadyRevealed(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag")
+	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
 	setBid(f.h, f.sec, "REVEALED")
 	code, _, se := f.reveal("--partials", partials)
 	if code != 1 || !strings.Contains(se, "REVEALED on chain") {
@@ -645,4 +666,118 @@ func newSealedHarness(t *testing.T) *harness {
 	h := newHarness(t)
 	h.env["PCBD_SECRETS"] = h.secrets
 	return h
+}
+
+func TestOpeningRevealThreeLGEDPartialsRefused(t *testing.T) {
+	f := newOpened(t, "OPENED")
+	partials := f.partials(t, "lged/toc1", "lged/toc2", "lged/toc3")
+	code, _, se := f.reveal("--partials", partials)
+	if code != 1 || !strings.Contains(se, "need 4 distinct partials, got 3") {
+		t.Fatalf("%d %s", code, se)
+	}
+	if len(submits(f.h, "RevealBid")) != 0 {
+		t.Fatal("the procuring entity alone revealed a bid")
+	}
+}
+
+func TestKeygenPrintsPublicKeyHashAndPerHolderFiles(t *testing.T) {
+	h := newSealedHarness(t)
+	out := keygen(t, h, "T1")
+	for _, hd := range strings.Split(holderList, ",") {
+		if _, err := os.Stat(shareFile(out, hd)); err != nil {
+			t.Errorf("no share file for %s: %v", hd, err)
+		}
+	}
+	pj, _ := os.ReadFile(filepath.Join(out, "public.json"))
+	sum := sha256.Sum256(pj)
+	code, so, _ := h.run("opening", "keygen", "--tender", "T1", "--holders", holderList, "--out", filepath.Join(t.TempDir(), "o"))
+	if code != 0 || !strings.Contains(so, "public.json sha256=") || len(sum) != 32 {
+		t.Fatalf("%d %s", code, so)
+	}
+}
+
+func TestKeygenLeavesNoPartialOutputOnRefusal(t *testing.T) {
+	h := newSealedHarness(t)
+	out := filepath.Join(t.TempDir(), "o")
+	if err := sealed.WritePrivateFile(out, "cag-toc-cag.share.json", []byte("old"), false); err != nil {
+		t.Fatal(err)
+	}
+	code, _, se := h.run("opening", "keygen", "--tender", "T1", "--holders", holderList, "--out", out)
+	if code != 1 || !strings.Contains(se, "already exists") {
+		t.Fatalf("%d %s", code, se)
+	}
+	ents, _ := os.ReadDir(out)
+	if len(ents) != 1 {
+		t.Fatalf("refused keygen wrote %d files", len(ents)-1)
+	}
+}
+
+func TestTenderDocAttachmentsIsEmptyArrayNotNull(t *testing.T) {
+	h := newSealedHarness(t)
+	dir := keygen(t, h, "T1")
+	_, out, _ := h.run("tender", "doc", "--tender", "T1", "--title", "x", "--method", "RFQ", "--opening-pub", filepath.Join(dir, "public.json"))
+	var cid string
+	for _, l := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(l, "cid="); ok {
+			cid = v
+		}
+	}
+	doc, _ := h.store.Cat(cid)
+	if !strings.Contains(string(doc), `"attachments":[]`) {
+		t.Fatalf("doc: %s", doc)
+	}
+}
+
+func TestBidSealRefusesDocumentThatDoesNotMatchChainHash(t *testing.T) {
+	h := newSealedHarness(t)
+	dir := keygen(t, h, "T1")
+	pub := filepath.Join(dir, "public.json")
+	// the document in IPFS is not the one whose hash the chain holds
+	forgedCID := h.docCID
+	h.docHash = strings.Repeat("0", 64)
+	setStatus(h, "PUBLISHED")
+	code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "5", "--pub", pub, "--doc-cid", forgedCID)
+	if code != 1 || !strings.Contains(se, "does not hash to the docHash") {
+		t.Fatalf("%d %s", code, se)
+	}
+	if ok, _ := sealed.SecretExists(h.secrets, "T1", "B001"); ok {
+		t.Error("secret saved for an unauthenticated key")
+	}
+}
+
+func TestBidSealRefusesPubDifferentFromPublishedKey(t *testing.T) {
+	h := newSealedHarness(t)
+	keygen(t, h, "T1")
+	other := filepath.Join(keygen(t, newSealedHarness(t), "T1"), "public.json") // a different key for the same tender
+	code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "5", "--pub", other, "--doc-cid", h.docCID)
+	if code != 1 || !strings.Contains(se, "differs from the opening key in the published tender document") {
+		t.Fatalf("%d %s", code, se)
+	}
+}
+
+func TestBidSealUsesKeyFromDocumentWithoutPub(t *testing.T) {
+	h := newSealedHarness(t)
+	keygen(t, h, "T1")
+	h.attrs["bidderId"] = "B004"
+	code, out, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "5", "--doc-cid", h.docCID)
+	if code != 0 {
+		t.Fatalf("%d %s %s", code, out, se)
+	}
+	if code, _, _ := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "5"); code != 2 {
+		t.Error("missing --doc-cid must be a usage error")
+	}
+}
+
+func TestOpeningRevealRefusesUnauthenticatedKey(t *testing.T) {
+	f := newOpened(t, "OPENED")
+	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
+	f.h.docHash = strings.Repeat("1", 64)
+	setStatus(f.h, "OPENED")
+	code, _, se := f.reveal("--partials", partials)
+	if code != 1 || !strings.Contains(se, "does not hash to the docHash") {
+		t.Fatalf("%d %s", code, se)
+	}
+	if len(submits(f.h, "RevealBid")) != 0 {
+		t.Fatal("revealed with an unauthenticated key")
+	}
 }

@@ -28,7 +28,7 @@ func offline(cmd string, args []string) bool {
 // holderRe is org/user with characters that are safe in a file name.
 var holderRe = regexp.MustCompile(`^([a-z]+)/([A-Za-z0-9][A-Za-z0-9._-]*)$`)
 
-func holderFile(h string) string { return "share-" + strings.Replace(h, "/", "-", 1) + ".json" }
+func holderFile(h string) string { return strings.Replace(h, "/", "-", 1) + ".share.json" }
 
 func checkHolders(holders []string) error {
 	for _, h := range holders {
@@ -85,7 +85,7 @@ func (c *cli) openingKeygen(args []string) error {
 	if err := c.subFlags("opening keygen", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&tender, "tender", "", "")
 		fs.StringVar(&holderList, "holders", "", "")
-		fs.IntVar(&threshold, "threshold", 3, "")
+		fs.IntVar(&threshold, "threshold", 4, "")
 		fs.StringVar(&out, "out", "", "")
 		fs.BoolVar(&force, "force", false, "")
 	}); err != nil {
@@ -109,21 +109,32 @@ func (c *cli) openingKeygen(args []string) error {
 	if err != nil {
 		return err
 	}
-	// Shares first: if one cannot be written (existing file, bad directory) no public key is left behind.
-	for _, s := range shares {
-		sj, err := json.MarshalIndent(s, "", "  ")
+	files := []string{"public.json"}
+	for _, sh := range shares {
+		files = append(files, holderFile(sh.Holder))
+	}
+	if !force { // check every target first: a refusal must leave no partial output
+		for _, f := range files {
+			if _, err := os.Lstat(filepath.Join(out, f)); err == nil {
+				return fmt.Errorf("%s already exists (use --force to overwrite)", filepath.Join(out, f))
+			}
+		}
+	}
+	for _, sh := range shares {
+		sj, err := json.MarshalIndent(sh, "", "  ")
 		if err != nil {
 			return err
 		}
-		if err := sealed.WritePrivateFile(out, holderFile(s.Holder), sj, force); err != nil {
+		if err := sealed.WritePrivateFile(out, holderFile(sh.Holder), sj, force); err != nil {
 			return err
 		}
 	}
 	if err := sealed.WritePrivateFile(out, "public.json", pj, force); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.out, "wrote %s and %d shares (threshold %d) to %s\n", "public.json", len(shares), pub.Threshold, out)
-	fmt.Fprintln(c.err, "NOTE: this machine now holds every share (dealer split). Hand each share file to its holder over a protected channel and delete the others; the dealer must not keep them.")
+	sum := sha256.Sum256(pj)
+	fmt.Fprintf(c.out, "wrote public.json and %d shares (%d-of-%d) to %s\npublic.json sha256=%s\n", len(shares), pub.Threshold, pub.N, out, hex.EncodeToString(sum[:]))
+	fmt.Fprintln(c.err, "NOTE: this machine now holds every share (dealer split). Run it on a neutral organisation's machine, not the procuring entity's. Hand each <org>-<user>.share.json to its holder over a protected channel, give public.json to the PE for the tender document, then shred your copies (shred -u). DKG removes this step (plan Task 11.5).")
 	return nil
 }
 
@@ -170,6 +181,57 @@ func (c *cli) tenderDoc(args []string) error {
 	return nil
 }
 
+// trustedKey returns the opening public key a bidder or committee may rely on:
+// the one inside the tender document whose SHA-256 is the docHash the chain
+// holds for the tender (the chain stores no CID, so the caller names it). If a
+// local public.json is given it must be identical.
+func (c *cli) trustedKey(l ledger, tender, docCID, pubFile string) (opening.PublicKey, error) {
+	var zero opening.PublicKey
+	res, err := l.Evaluate("GetTender", tender)
+	if err != nil {
+		return zero, err
+	}
+	var t struct {
+		DocHash string `json:"docHash"`
+	}
+	if err := json.Unmarshal(res, &t); err != nil || t.DocHash == "" {
+		return zero, fmt.Errorf("unexpected GetTender response for %s (no docHash)", tender)
+	}
+	doc, err := c.d.ipfs().Cat(docCID)
+	if err != nil {
+		return zero, err
+	}
+	if sum := sha256.Sum256(doc); hex.EncodeToString(sum[:]) != t.DocHash {
+		return zero, fmt.Errorf("the document at %s does not hash to the docHash of tender %s on chain; refusing its opening key", docCID, tender)
+	}
+	var td tenderDocument
+	if err := json.Unmarshal(doc, &td); err != nil {
+		return zero, fmt.Errorf("tender document at %s: %w", docCID, err)
+	}
+	kj, err := json.Marshal(td.OpeningKey)
+	if err != nil {
+		return zero, err
+	}
+	pub, err := opening.ParsePublicKey(kj)
+	if err != nil {
+		return zero, fmt.Errorf("tender document at %s: %w", docCID, err)
+	}
+	if pub.TenderID != tender {
+		return zero, fmt.Errorf("the opening key in the tender document is for tender %q, not %q", pub.TenderID, tender)
+	}
+	if pubFile != "" {
+		local, err := readPublicKey(pubFile)
+		if err != nil {
+			return zero, err
+		}
+		lj, _ := json.Marshal(local)
+		if !bytes.Equal(lj, kj) {
+			return zero, fmt.Errorf("%s differs from the opening key in the published tender document", pubFile)
+		}
+	}
+	return pub, nil
+}
+
 func readPublicKey(path string) (opening.PublicKey, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -179,19 +241,20 @@ func readPublicKey(path string) (opening.PublicKey, error) {
 }
 
 func (c *cli) bidSeal(args []string) error {
-	var tender, pubFile string
+	var tender, pubFile, docCID string
 	var price int64
 	var force bool
 	if err := c.subFlags("bid seal", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&tender, "tender", "", "")
 		fs.Int64Var(&price, "price", 0, "")
 		fs.StringVar(&pubFile, "pub", "", "")
+		fs.StringVar(&docCID, "doc-cid", "", "")
 		fs.BoolVar(&force, "force", false, "")
 	}); err != nil {
 		return err
 	}
-	if tender == "" || pubFile == "" {
-		return usageError("bid seal: --tender and --pub are required")
+	if tender == "" || docCID == "" {
+		return usageError("bid seal: --tender and --doc-cid (the CID of the published tender document) are required; --pub is optional and must equal the key in that document")
 	}
 	if err := checkAmount("--price", price); err != nil {
 		return err
@@ -209,7 +272,12 @@ func (c *cli) bidSeal(args []string) error {
 			return fmt.Errorf("secret already exists for %s/%s in %s (use --force to overwrite; the old salt is lost)", tender, bidder, c.secrets)
 		}
 	}
-	pub, err := readPublicKey(pubFile)
+	l, err := c.d.connect(c.network, c.as)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	pub, err := c.trustedKey(l, tender, docCID, pubFile)
 	if err != nil {
 		return err
 	}
@@ -394,24 +462,21 @@ func (c *cli) openingPartial(args []string) error {
 }
 
 func (c *cli) openingReveal(args []string) error {
-	var tender, bidder, pubFile, partialList string
+	var tender, bidder, pubFile, docCID, partialList string
 	var dry bool
 	if err := c.subFlags("opening reveal", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&tender, "tender", "", "")
 		fs.StringVar(&bidder, "bidder", "", "")
 		fs.StringVar(&pubFile, "pub", "", "")
+		fs.StringVar(&docCID, "doc-cid", "", "")
 		fs.StringVar(&partialList, "partials", "", "")
 		fs.BoolVar(&dry, "dry-run", false, "")
 	}); err != nil {
 		return err
 	}
 	files := splitList(partialList)
-	if tender == "" || bidder == "" || pubFile == "" || len(files) == 0 {
-		return usageError("opening reveal: --tender, --bidder, --pub and --partials are required")
-	}
-	pub, err := readPublicKey(pubFile)
-	if err != nil {
-		return err
+	if tender == "" || bidder == "" || docCID == "" || len(files) == 0 {
+		return usageError("opening reveal: --tender, --bidder, --doc-cid and --partials are required (--pub is optional)")
 	}
 	var parts []opening.Partial
 	for _, f := range files {
@@ -431,6 +496,10 @@ func (c *cli) openingReveal(args []string) error {
 	}
 	defer l.Close()
 	if err := requireOpened(l, tender); err != nil {
+		return err
+	}
+	pub, err := c.trustedKey(l, tender, docCID, pubFile)
+	if err != nil {
 		return err
 	}
 	b, pkg, err := c.fetchPackage(l, tender, bidder)

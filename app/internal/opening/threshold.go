@@ -11,7 +11,9 @@
 // Limits (documented, not hidden):
 //   - A dealer sees the whole key x while it runs Generate. The report's DKG
 //     (Pedersen) removes that; here the dealer must discard x (Generate never
-//     returns it) and run on a trusted machine.
+//     returns it), run on a machine of a neutral organisation (not the procuring
+//     entity) and shred its copies of the shares after hand-out.
+//   - No organisation may hold t or more shares (checkComposition).
 //   - Partials carry no proof of correct decryption. A malicious holder can
 //     submit a wrong D_i; Combine then yields a wrong S and the AES-GCM tag of the
 //     package rejects it, so garbage plaintext is never returned, but the faulty
@@ -28,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 
 	"filippo.io/edwards25519"
 )
@@ -105,10 +108,12 @@ func parsePoint(h string) (*edwards25519.Point, error) {
 	if err != nil {
 		return nil, fmt.Errorf("point is not hex: %w", err)
 	}
-	return pointFromBytes(b)
+	return ParsePoint(b)
 }
 
-func pointFromBytes(b []byte) (*edwards25519.Point, error) {
+// ParsePoint validates a 32-byte encoded point: canonical, not the identity, in the
+// prime-order subgroup.
+func ParsePoint(b []byte) (*edwards25519.Point, error) {
 	if len(b) != 32 {
 		return nil, fmt.Errorf("point must be 32 bytes, got %d", len(b))
 	}
@@ -132,6 +137,31 @@ func pointFromBytes(b []byte) (*edwards25519.Point, error) {
 	return p, nil
 }
 
+// MaxHolders bounds the number of shares (and so the share index in files).
+const MaxHolders = 64
+
+// orgOf is the organisation part of an "org/user" holder name (the whole name if there is no slash).
+func orgOf(holder string) string {
+	org, _, _ := strings.Cut(holder, "/")
+	return org
+}
+
+// checkComposition refuses a holder set in which one organisation alone holds
+// t or more shares: that organisation could open every bid without anyone else
+// (report section 4.4 requires that the procuring entity cannot).
+func checkComposition(holders []string, t int) error {
+	per := map[string]int{}
+	for _, h := range holders {
+		per[orgOf(h)]++
+	}
+	for org, n := range per {
+		if n >= t {
+			return fmt.Errorf("organisation %q holds %d of the shares, enough to open bids alone with threshold %d; raise the threshold above %d or spread the holders", org, n, t, n)
+		}
+	}
+	return nil
+}
+
 func checkPublicKey(pub PublicKey) error {
 	if pub.Threshold < 2 || pub.Threshold > pub.N {
 		return fmt.Errorf("invalid public key: threshold %d with %d holders", pub.Threshold, pub.N)
@@ -139,7 +169,7 @@ func checkPublicKey(pub PublicKey) error {
 	if len(pub.Holders) != pub.N {
 		return fmt.Errorf("invalid public key: %d holders listed for n=%d", len(pub.Holders), pub.N)
 	}
-	return nil
+	return checkComposition(pub.Holders, pub.Threshold)
 }
 
 // Generate creates a tender opening key and Shamir-splits it t-of-len(holders).
@@ -152,6 +182,9 @@ func Generate(tenderID string, holders []string, t int) (PublicKey, []Share, err
 	if t <= 1 || t > n {
 		return PublicKey{}, nil, fmt.Errorf("threshold must satisfy 1 < t <= %d holders, got %d", n, t)
 	}
+	if n > MaxHolders {
+		return PublicKey{}, nil, fmt.Errorf("at most %d holders", MaxHolders)
+	}
 	seen := map[string]bool{}
 	for _, h := range holders {
 		if h == "" {
@@ -161,6 +194,9 @@ func Generate(tenderID string, holders []string, t int) (PublicKey, []Share, err
 			return PublicKey{}, nil, fmt.Errorf("duplicate holder %q", h)
 		}
 		seen[h] = true
+	}
+	if err := checkComposition(holders, t); err != nil {
+		return PublicKey{}, nil, err
 	}
 	coef := make([]*edwards25519.Scalar, t) // coef[0] is the key x
 	for i := range coef {
@@ -186,7 +222,7 @@ func Generate(tenderID string, holders []string, t int) (PublicKey, []Share, err
 
 // PartialDecrypt computes D = share*K for the package point K (32 bytes).
 func PartialDecrypt(s Share, k []byte) (Partial, error) {
-	kp, err := pointFromBytes(k)
+	kp, err := ParsePoint(k)
 	if err != nil {
 		return Partial{}, fmt.Errorf("package point K: %w", err)
 	}
@@ -209,7 +245,7 @@ func Combine(pub PublicKey, k []byte, parts []Partial) ([]byte, error) {
 	if err := checkPublicKey(pub); err != nil {
 		return nil, err
 	}
-	if _, err := pointFromBytes(k); err != nil {
+	if _, err := ParsePoint(k); err != nil {
 		return nil, fmt.Errorf("package point K: %w", err)
 	}
 	idx := map[int]bool{}
@@ -259,10 +295,6 @@ func Combine(pub PublicKey, k []byte, parts []Partial) ([]byte, error) {
 	return sum.Bytes(), nil
 }
 
-// ParsePoint validates a 32-byte encoded point for callers that build packages:
-// canonical, not the identity, in the prime-order subgroup.
-func ParsePoint(b []byte) (*edwards25519.Point, error) { return pointFromBytes(b) }
-
 func decodeStrict(b []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -300,7 +332,7 @@ func ParseShare(b []byte) (Share, error) {
 	if err == nil {
 		_, err = edwards25519.NewScalar().SetCanonicalBytes(raw)
 	}
-	if err != nil || s.TenderID == "" || s.Holder == "" || s.Index < 0 {
+	if err != nil || s.TenderID == "" || s.Holder == "" || s.Index < 0 || s.Index >= MaxHolders {
 		return Share{}, errors.New("share file: not a valid opening-key share")
 	}
 	return s, nil

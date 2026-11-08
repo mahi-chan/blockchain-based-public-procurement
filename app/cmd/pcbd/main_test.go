@@ -50,6 +50,8 @@ type harness struct {
 	attrs   map[string]string
 	env     map[string]string
 	store   *fakeStore
+	docCID  string // published tender document (set by the keygen test helper)
+	docHash string
 }
 
 func newHarness(t *testing.T) *harness {

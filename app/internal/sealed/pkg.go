@@ -50,6 +50,7 @@ const (
 	keyDomain      = "PCBD-PKG-v1"
 	// maxPlainLen bounds the decrypted JSON; a bid is well below 1 KiB.
 	maxPlainLen = 4096
+	padBlock    = 256
 )
 
 var errAuth = errors.New("package authentication failed")
@@ -70,6 +71,14 @@ func aad(tenderID, bidderID string) ([]byte, error) {
 		}
 	}
 	return []byte(tenderID + "|" + bidderID), nil
+}
+
+// padPlain pads the JSON plaintext with spaces to a multiple of padBlock bytes
+// (256, far above a normal bid), so the ciphertext length does not reveal the
+// number of digits of the price.
+func padPlain(b []byte) []byte {
+	n := (len(b) + padBlock - 1) / padBlock * padBlock
+	return append(b, bytes.Repeat([]byte{' '}, n-len(b))...)
 }
 
 func newGCM(key []byte) (cipher.AEAD, error) {
@@ -125,6 +134,7 @@ func Encrypt(pub opening.PublicKey, p Plain) (Package, error) {
 	if err != nil {
 		return Package{}, err
 	}
+	pj = padPlain(pj)
 	return Package{V: packageVersion, TenderID: p.TenderID, BidderID: p.BidderID,
 		K: hex.EncodeToString(k.Bytes()), Nonce: hex.EncodeToString(nonce),
 		CT: hex.EncodeToString(aead.Seal(nil, nonce, pj, ad))}, nil
@@ -165,7 +175,7 @@ func DecryptWithS(pkg Package, s []byte) (Plain, error) {
 		return zero, errAuth
 	}
 	var p Plain
-	dec := json.NewDecoder(bytes.NewReader(pt))
+	dec := json.NewDecoder(bytes.NewReader(bytes.TrimRight(pt, " ")))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
 		return zero, fmt.Errorf("package content is not valid: %w", err)

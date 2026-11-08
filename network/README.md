@@ -65,6 +65,25 @@ and tender documents are added there by `pcbd` (`PCBD_IPFS_API` overrides the ad
   container and keep the gateway on loopback); verify with `docker logs ipfs.pcbd.bd` that the daemon says
   `API server listening on /ip4/0.0.0.0/tcp/5001` and that the healthcheck turns healthy.
 
+## Sealed bids: hand-out procedure and known limits
+
+- Opening key: 4-of-5 among `lged/toc1`, `lged/toc2`, `lged/toc3`, `bppa/toc-bppa`, `cag/toc-cag`. No organisation may hold
+  as many shares as the threshold (`opening keygen` refuses), so the three LGED shares alone fall short and the PE
+  always needs BPPA or CAG.
+- Dealer: `pcbd opening keygen` is a dealer split. The dealer briefly holds the whole key, so run it on a neutral
+  organisation's machine (the demo uses `bppa/registrar1`), never the PE's. It writes `public.json` (and prints its
+  SHA-256) plus one `<org>-<user>.share.json` per holder, all 0600 in a 0700 directory. Hand each share to its holder
+  over a protected channel, give `public.json` to the PE for `pcbd tender doc`, then shred the dealer's copies
+  (`shred -u opening-shares/<tender>/*`). A DKG (plan Task 11.5) removes the dealer.
+- Key authenticity: `bid seal` and `opening reveal` take `--doc-cid`, fetch the tender document from IPFS, check its
+  SHA-256 against the `docHash` on chain and use the opening key inside it (`--pub` must be identical).
+- Known limit, accepted: nothing proves that an uploaded package encrypts the committed price. A bidder could commit
+  honestly but upload a garbage package, so the committee cannot decrypt and the bidder decides whether to reveal
+  (last look). Mitigation: the bid-security forfeiture rules for an unrevealed bid; future work: verifiable
+  encryption or a NIZK that the package matches the commitment. Likewise a malicious holder's wrong partial is not
+  attributed (GCM rejects the result). No chaincode change in this phase.
+- Ciphertext length is padded to 256-byte blocks so it does not reveal the price's digit count.
+
 ## Healthchecks
 
 Each check runs `wget --no-check-certificate https://127.0.0.1:<port>/healthz` (CA: `/cainfo`) if `wget` exists in the
