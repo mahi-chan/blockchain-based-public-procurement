@@ -17,4 +17,10 @@ network/channel-artifacts/
 network/.env.local
 
 # agent worktrees and local Claude state
-.claude/
+.claude/*
+!.claude/test-cmd
+.env
+.env.*
+!.env.ci.example
+.claude/scope
+.claude/settings.local.json
