@@ -106,3 +106,10 @@ issued by the same organisation's TLS CA). Mutual TLS on orderer-to-orderer traf
 (osnadmin) endpoint, which accepts only the orderer organisation's Admin TLS client certificate. Peer gRPC is
 server-TLS only (clients authenticate with signed proposals); CouchDB is unpublished and credential-protected
 because Fabric's CouchDB client does not speak TLS.
+
+## Limitations (chaincode-as-a-service)
+
+One shared CCaaS client key sits in the chaincode package, so every peer operator who installs it can read it and
+impersonate the peers to the chaincode container. Production needs per-org packages with per-org client certificates.
+The CCaaS CA key is deleted after signing; re-running `deploy` reuses the existing certificates, and a full `down`/`up`
+cycle regenerates them.

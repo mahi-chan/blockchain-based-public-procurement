@@ -60,7 +60,7 @@ if [ ! -s "$TLS_DIR/server.crt" ] || [ ! -s "$TLS_DIR/client.crt" ]; then
       openssl x509 -req -in "$kind.csr" -CA ca.crt -CAkey ca.key -set_serial "0x$(openssl rand -hex 16)" -days 1095 \
         -sha256 -extfile "$kind.ext" -out "$kind.crt" 2>/dev/null
     done
-    rm -f ./*.csr ./*.ext
+    rm -f ./*.csr ./*.ext ca.key # the CA key is only needed to sign the two leaf certs above
   )
   openssl verify -CAfile "$TLS_DIR/ca.crt" "$TLS_DIR/server.crt" "$TLS_DIR/client.crt" >/dev/null || die "CCaaS TLS certificates do not verify"
 fi

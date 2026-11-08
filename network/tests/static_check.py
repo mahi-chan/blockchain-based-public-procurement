@@ -146,6 +146,8 @@ try:
           all({"Host", "Port", "MSPID", "Identity", "ClientTLSCert", "ServerTLSCert"} <= set(c) for c in cm))
     check("configtx: consenter hosts/MSPs in plan order",
           [(c["Host"], c["MSPID"]) for c in cm] == [(f"orderer.ord-{k}.pcbd.bd", ORD_MSP[k]) for k in ORD])
+    check("configtx: BFT with exactly 7 consenters (BlockValidation ANY Writers is only safe under BFT quorum n=7, f=2, Q=5)",
+          od["OrdererType"] == "BFT" and len(cm) == 7 and prof["Orderer"]["Policies"]["BlockValidation"]["Rule"] == "ANY Writers")
     check("configtx: SmartBFT section", "SmartBFT" in od)
     check("configtx: BlockValidation ImplicitMeta ANY Writers (Fabric 3.1.5 configtxgen rejects ImplicitOrderer)",
           od["Policies"]["BlockValidation"] == {"Type": "ImplicitMeta", "Rule": "ANY Writers"})
