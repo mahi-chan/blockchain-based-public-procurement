@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"filippo.io/edwards25519"
 
@@ -66,8 +67,8 @@ func deriveKey(s []byte) []byte {
 // in bidder IDs), otherwise ("a|b","c") and ("a","b|c") would share an AAD.
 func aad(tenderID, bidderID string) ([]byte, error) {
 	for _, v := range []string{tenderID, bidderID} {
-		if v == "" || strings.Contains(v, "|") {
-			return nil, fmt.Errorf("invalid identifier %q in package (empty or contains '|')", v)
+		if v == "" || strings.Contains(v, "|") || !utf8.ValidString(v) {
+			return nil, fmt.Errorf("invalid identifier %q in package (empty, not UTF-8, or contains '|')", v)
 		}
 	}
 	return []byte(tenderID + "|" + bidderID), nil

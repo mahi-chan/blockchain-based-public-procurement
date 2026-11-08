@@ -12,6 +12,12 @@
 #                               Each set gets an extra `go vet -tags` + `go test -race -tags` run per module in stage 2,
 #                               as its own log group.
 #     INTEGRATION_TIMEOUT_MIN   timeout of stage 5 in minutes, 1-360 (default 30).
+#     FUZZ_TIME                 Go only. Go duration per fuzz target (e.g. 20s, 1m30s); 0 or absent = off. Stage 2 then finds
+#                               every `func FuzzX` in *_test.go per module and runs `go test -run=^$ -fuzz=^FuzzX$
+#                               -fuzztime=$FUZZ_TIME <package dir>` for each, one log group per target. A crash fails the
+#                               job; the new (untracked) testdata/fuzz crasher files are uploaded as artifact `fuzz-crashers`
+#                               (7 days): commit them as regression seeds after fixing the bug. Total time is about
+#                               targets x FUZZ_TIME and must fit the 20 min limit of stage 2.
 #   .ci/lint.sh                 project-specific static checks, run last in stage 1 (`bash .ci/lint.sh`).
 #   .ci/integration-setup.sh    runs before the integration tests (install tools, pull images, start services).
 #   .ci/integration-teardown.sh runs after them with `if: always()`.
@@ -98,13 +104,14 @@ jobs:
           if [ ! -f .ci/config ]; then
             echo "::notice::No .ci/config; using defaults."
           else
-            for key in COVERAGE_MIN EXTRA_BUILD_TAGS INTEGRATION_TIMEOUT_MIN; do
+            for key in COVERAGE_MIN EXTRA_BUILD_TAGS INTEGRATION_TIMEOUT_MIN FUZZ_TIME; do
               val=$(grep -E "^[[:space:]]*${key}[[:space:]]*=" .ci/config | tail -n 1 | tr -d '\r' \
                 | sed -E "s/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/") || true
               [ -n "$val" ] || continue
               case "$key" in
                 COVERAGE_MIN) re='^[0-9]+(\.[0-9]+)?$' ;;
                 INTEGRATION_TIMEOUT_MIN) re='^[0-9]{1,3}$' ;;
+                FUZZ_TIME) re='^(0|([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+)$' ;;
                 *) re='^[A-Za-z0-9_.,]+( [A-Za-z0-9_.,]+)*$' ;;
               esac
               if ! printf '%s\n' "$val" | grep -Eq "$re"; then
@@ -185,13 +192,14 @@ jobs:
           if [ ! -f .ci/config ]; then
             echo "::notice::No .ci/config; using defaults."
           else
-            for key in COVERAGE_MIN EXTRA_BUILD_TAGS INTEGRATION_TIMEOUT_MIN; do
+            for key in COVERAGE_MIN EXTRA_BUILD_TAGS INTEGRATION_TIMEOUT_MIN FUZZ_TIME; do
               val=$(grep -E "^[[:space:]]*${key}[[:space:]]*=" .ci/config | tail -n 1 | tr -d '\r' \
                 | sed -E "s/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/") || true
               [ -n "$val" ] || continue
               case "$key" in
                 COVERAGE_MIN) re='^[0-9]+(\.[0-9]+)?$' ;;
                 INTEGRATION_TIMEOUT_MIN) re='^[0-9]{1,3}$' ;;
+                FUZZ_TIME) re='^(0|([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+)$' ;;
                 *) re='^[A-Za-z0-9_.,]+( [A-Za-z0-9_.,]+)*$' ;;
               esac
               if ! printf '%s\n' "$val" | grep -Eq "$re"; then
@@ -243,6 +251,36 @@ jobs:
             done
           done
           exit $rc
+      - name: Fuzz targets (FUZZ_TIME)
+        run: |
+          case "${FUZZ_TIME:-0}" in 0|"") echo "::notice::FUZZ_TIME not set; fuzzing off."; exit 0 ;; esac
+          rc=0; n=0
+          for m in $MODS; do
+            # every `func FuzzX(` in a *_test.go file of the module, as "<file>:func FuzzX("
+            while IFS= read -r hit; do
+              file=${hit%%:*}; name=${hit#*:func }; name=${name%\(}
+              rel=${file%/*}   # package dir relative to the module, e.g. ./internal/sealed
+              n=$((n + 1))
+              echo "::group::fuzz $name ($m, $rel, $FUZZ_TIME)"
+              (cd "$m" && go test -run='^$' -fuzz="^${name}\$" -fuzztime="$FUZZ_TIME" "$rel") || { echo "::error::fuzz target $name ($m $rel) failed"; rc=1; }
+              echo "::endgroup::"
+            done < <(cd "$m" && grep -rHoE '^func Fuzz[A-Za-z0-9_]+\(' --include='*_test.go' --exclude-dir='.?*' --exclude-dir=vendor --exclude-dir=testdata . | sort -u)
+          done
+          if [ "$n" -eq 0 ]; then echo "::notice::FUZZ_TIME is set but no Fuzz function was found."; fi
+          exit $rc
+      - name: Collect new fuzz crashers
+        if: failure()
+        run: |
+          mkdir -p fuzz-crashers
+          git ls-files --others --exclude-standard -z -- ':(glob)**/testdata/fuzz/**' | xargs -0 -r -I{} cp --parents {} fuzz-crashers/
+          find fuzz-crashers -type f | sed 's/^/crasher: /'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-crashers
+          path: fuzz-crashers/
+          retention-days: 7
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -366,13 +404,14 @@ jobs:
           if [ ! -f .ci/config ]; then
             echo "::notice::No .ci/config; using defaults."
           else
-            for key in COVERAGE_MIN EXTRA_BUILD_TAGS INTEGRATION_TIMEOUT_MIN; do
+            for key in COVERAGE_MIN EXTRA_BUILD_TAGS INTEGRATION_TIMEOUT_MIN FUZZ_TIME; do
               val=$(grep -E "^[[:space:]]*${key}[[:space:]]*=" .ci/config | tail -n 1 | tr -d '\r' \
                 | sed -E "s/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/") || true
               [ -n "$val" ] || continue
               case "$key" in
                 COVERAGE_MIN) re='^[0-9]+(\.[0-9]+)?$' ;;
                 INTEGRATION_TIMEOUT_MIN) re='^[0-9]{1,3}$' ;;
+                FUZZ_TIME) re='^(0|([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+)$' ;;
                 *) re='^[A-Za-z0-9_.,]+( [A-Za-z0-9_.,]+)*$' ;;
               esac
               if ! printf '%s\n' "$val" | grep -Eq "$re"; then
