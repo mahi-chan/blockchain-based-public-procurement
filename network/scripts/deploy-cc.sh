@@ -18,7 +18,6 @@ check_fabric_bins peer
 load_env_local
 
 CC_VERSION=1.0
-CC_SEQUENCE=1
 CC_LABEL="${CC_NAME}_${CC_VERSION}"
 CC_ADDRESS="procurechain-ccaas:9999"
 POLICY="AND('BPPAMSP.peer','BCCMSP.peer')"
@@ -34,7 +33,7 @@ ORDERER_ARGS=(-o localhost:"${ORDERER_PORT[bppa]}" --ordererTLSHostnameOverride 
 info "building image procurechain-ccaas:$MODE"
 build_args=()
 [ "$MODE" = demo ] && build_args=(--build-arg GO_TAGS=demotime)
-docker build "${build_args[@]}" -t "procurechain-ccaas:$MODE" "$CC_SRC" >/dev/null
+docker build ${build_args[@]+"${build_args[@]}"} -t "procurechain-ccaas:$MODE" "$CC_SRC" >/dev/null
 
 # ---- 2. TLS material: a private CA for the chaincode channel (server cert for the container, client cert for the
 # peers). The peers trust it through root_cert in connection.json, not through the Fabric TLS CAs. ----------------
@@ -83,6 +82,24 @@ fi
 PKG_ID="$CC_LABEL:$(sha256sum "$PKG" | cut -d' ' -f1)"
 info "package id: $PKG_ID"
 
+committed() { # prints the committed sequence, empty if none
+  setPeerEnv bppa
+  peer lifecycle chaincode querycommitted -C "$CHANNEL" -n "$CC_NAME" --output json 2>/dev/null | jq -r '.sequence // empty' || true
+}
+# Sequence: 1 on a fresh channel; the committed one when version and package ID (as approved by BPPA) are what we deploy;
+# otherwise committed+1 (a new definition). The signature policy is a constant of this script: changing it needs a
+# version bump or an explicit sequence change by hand.
+COMMITTED_SEQ=$(committed)
+CC_SEQUENCE=1
+if [ -n "$COMMITTED_SEQ" ]; then
+  setPeerEnv bppa
+  c_ver=$(peer lifecycle chaincode querycommitted -C "$CHANNEL" -n "$CC_NAME" --output json | jq -r .version)
+  c_pkg=$(peer lifecycle chaincode queryapproved -C "$CHANNEL" -n "$CC_NAME" --sequence "$COMMITTED_SEQ" --output json 2>/dev/null |
+    jq -r '.source.Type.LocalPackage.package_id // empty')
+  if [ "$c_ver" = "$CC_VERSION" ] && [ "$c_pkg" = "$PKG_ID" ]; then CC_SEQUENCE=$COMMITTED_SEQ; else CC_SEQUENCE=$((COMMITTED_SEQ + 1)); fi
+  info "committed sequence $COMMITTED_SEQ (version $c_ver, package ${c_pkg:-unknown}); deploying sequence $CC_SEQUENCE"
+fi
+
 # ---- 4. install on all 6 peers ----------------------------------------------------------------------------------
 for k in "${PEER_ORGS[@]}"; do
   setPeerEnv "$k"
@@ -99,10 +116,6 @@ info "starting procurechain-ccaas ($MODE image)"
 CHAINCODE_ID="$PKG_ID" CC_MODE="$MODE" CC_USER="$(id -u):$(id -g)" compose compose-cc.yaml up -d --force-recreate >/dev/null
 
 # ---- 6. approve and commit ----------------------------------------------------------------------------------------
-committed() { # prints the committed sequence, empty if none
-  setPeerEnv bppa
-  peer lifecycle chaincode querycommitted -C "$CHANNEL" -n "$CC_NAME" --output json 2>/dev/null | jq -r '.sequence // empty' || true
-}
 # Every peer org that serves queries or endorses must approve the definition (a peer refuses to run a chaincode its org
 # has not approved), so the Civil observer approves too; it is just not needed for the commit.
 approve() {
@@ -119,7 +132,7 @@ approve() {
     die "approve failed for ${ORG_MSP[$k]}: $out"
 }
 for k in "${PEER_ORGS[@]}"; do approve "$k"; done
-if [ "$(committed)" = "$CC_SEQUENCE" ]; then
+if [ "$COMMITTED_SEQ" = "$CC_SEQUENCE" ]; then
   info "$CC_NAME already committed at sequence $CC_SEQUENCE"
 else
   setPeerEnv bppa

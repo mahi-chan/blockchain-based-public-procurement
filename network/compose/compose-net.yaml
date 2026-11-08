@@ -3,6 +3,8 @@
 # (created by network.sh) and the generated crypto material in ../organizations.
 name: pcbd-net
 
+# Healthchecks: the images ship no curl/wget, so the bash /dev/tcp probe only proves that the TLS operations port
+# (9443) is listening, not that the node is fully serving.
 x-logging: &logging
   driver: json-file
   options:

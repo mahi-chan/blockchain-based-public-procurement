@@ -113,3 +113,4 @@ One shared CCaaS client key sits in the chaincode package, so every peer operato
 impersonate the peers to the chaincode container. Production needs per-org packages with per-org client certificates.
 The CCaaS CA key is deleted after signing; re-running `deploy` reuses the existing certificates, and a full `down`/`up`
 cycle regenerates them.
+The CCaaS TLS certificates are valid for 3 years; after expiry run `down`/`up`, or delete `organizations/ccaas-tls/` and redeploy.

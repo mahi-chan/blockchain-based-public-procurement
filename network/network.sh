@@ -13,7 +13,7 @@ Usage: ./network.sh <command>
   channel   join 7 orderers (osnadmin) and 6 peers to channel '$CHANNEL', verify discovery
   enroll    register and enroll the users of users.csv at the org CAs   [--bench N]
   deploy    build the CCaaS image, package, install, approve and commit the chaincode   [demo]
-  smoke     peer-CLI smoke test: 6 checks incl. key-level endorsement enforcement
+  smoke     peer-CLI smoke test: 19 checks incl. key-level endorsement enforcement
   down      remove containers, volumes, generated material and secrets (idempotent)
 
 Prerequisites: Docker access for this user, Fabric ${FABRIC_VERSION} binaries (in \$FABRIC_SAMPLES/bin, default

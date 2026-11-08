@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Peer-CLI smoke test of the deployed chaincode with real user identities (Task 3.4). Prints PASS <name> /
+# Peer-CLI smoke test (19 PASS lines) of the deployed chaincode with real user identities (Task 3.4). Prints PASS <name> /
 # FAIL <name> and exits non-zero on any FAIL. Needs a network deployed with './network.sh deploy demo' (1 day = 5 s;
 # override with SMOKE_DAY if the image was built with another time scale).
 # It checks, on real peers, that key-level endorsement policies are enforced:
@@ -59,7 +59,7 @@ est=$(printf 'PCBD-EST-v1|%s|%s|%s' "$T" 1000000 "$salt" | sha256sum | cut -c1-6
 # 1
 valid register "$(invoke bppa registrar1 bppa,bcc RegisterBidder "$BIDDER" "$(sha "REG-$BIDDER")" "$fp")"
 # 2 (a BIDDER may not register bidders)
-expect wrong-role "$(invoke bppa bidder1 bppa,bcc RegisterBidder B999 "$(sha REG-B999)" "$fp")" "role"
+expect wrong-role "$(invoke bppa bidder1 bppa,bcc RegisterBidder B999 "$(sha REG-B999)" "$fp")" "is not allowed, role"
 # bppa/bidder1 (bidderId B001) bids below; register B001 once (an "already registered" error on a re-run is fine)
 invoke bppa registrar1 bppa,bcc RegisterBidder B001 "$(sha REG-B001)" "$fp" >/dev/null
 sleep 2
