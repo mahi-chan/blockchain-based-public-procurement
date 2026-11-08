@@ -1,4 +1,4 @@
-# network/ - Fabric network (Phases 1-2)
+# network/ - Fabric network and IPFS (Phases 1-2, 5)
 
 7 SmartBFT orderers, 6 peers, 8 Fabric CAs, CouchDB for the BPPA peer, channel `procurement`. All host ports are
 bound to 127.0.0.1. Design and port/identity tables: `docs/IMPLEMENTATION_PLAN.md`.
@@ -49,12 +49,55 @@ follow the chaincode definition's own `--signature-policy` (BPPA AND BCC), so th
 chaincodes deployed without one; Phase 3 `deploy` passes it explicitly. The report's production design runs 2
 peers per org.
 
+## IPFS (Kubo, Phase 5)
+
+`./network.sh up` also starts `compose/compose-ipfs.yaml`: one Kubo node (`ipfs/kubo:${KUBO_VERSION}`, pinned in
+`versions.env`) with its RPC API on `127.0.0.1:5001` only (no public gateway, no swarm port). Encrypted bid packages
+and tender documents are added there by `pcbd` (`PCBD_IPFS_API` overrides the address); only their CIDs go on chain.
+
+- The container is deliberately not on the `pcbd` Docker network: the Kubo RPC has no authentication and can
+  reconfigure the node, so peers and chaincode must not reach it. It runs `--offline` (no DHT, no public peers),
+  so CIDs of sealed bids are not announced; a production deployment would use a private swarm between the
+  institutions' nodes (swarm key) and pin each package on at least two of them.
+- Data lives in the volume `ipfs-data`; `./network.sh down` removes it (a re-run of the demo starts empty).
+- Check by hand: `curl -s -X POST http://127.0.0.1:5001/api/v0/version` (Kubo accepts POST only).
+- Not yet run: this machine has no Docker access. The image's entrypoint is replaced (to bind the API inside the
+  container and keep the gateway on loopback); verify with `docker logs ipfs.pcbd.bd` that the daemon says
+  `API server listening on /ip4/0.0.0.0/tcp/5001` and that the healthcheck turns healthy.
+
+## Sealed bids: hand-out procedure and known limits
+
+- Opening key: 4-of-5 among `lged/toc1`, `lged/toc2`, `lged/toc3`, `bppa/toc-bppa`, `cag/toc-cag`. No organisation may hold
+  as many shares as the threshold (`opening keygen` refuses), so the three LGED shares alone fall short and the PE
+  always needs BPPA or CAG.
+- Dealer: `pcbd opening keygen` is a dealer split. The dealer briefly holds the whole key, so run it on a neutral
+  organisation's machine (the demo uses `bppa/registrar1`), never the PE's. It writes `public.json` (and prints its
+  SHA-256) plus one `<org>-<user>.share.json` per holder, all 0600 in a 0700 directory. Hand each share to its holder
+  over a protected channel, give `public.json` to the PE for `pcbd tender doc`, then shred the dealer's copies
+  (`shred -u opening-shares/<tender>/*`). A DKG (plan Task 11.5) removes the dealer.
+- Key authenticity: the trust anchor is the hash BPPA registers on chain, not the PE-written tender document. After
+  publication the BPPA registrar runs `pcbd opening register --tender T --pub public.json`
+  (`RegisterOpeningKey`; write-once, key policy BPPA AND CAG, so the PE cannot change it and `AmendTender` cannot
+  touch it). `SubmitBid` is rejected until a key is registered. `bid seal` and `opening reveal` take `--doc-cid`,
+  fetch the tender document, check its SHA-256 against the on-chain `docHash`, take the key inside it and require
+  its hash to equal the registered one (`--pub`, if given, must match too).
+- Canonical form: the hash is SHA-256 of `opening.CanonicalBytes`, i.e. the indented JSON of the public key
+  struct in field order, which is exactly the bytes `keygen` writes to `public.json` and the hash it prints. The key
+  embedded in the tender document is parsed and re-encoded to the same bytes, so whitespace in the document does not
+  matter. Holder names must be lowercase `org/user` with a known org (no case or whitespace aliases).
+- Known limit, accepted: nothing proves that an uploaded package encrypts the committed price. A bidder could commit
+  honestly but upload a garbage package, so the committee cannot decrypt and the bidder decides whether to reveal
+  (last look). Mitigation: the bid-security forfeiture rules for an unrevealed bid; future work: verifiable
+  encryption or a NIZK that the package matches the commitment. Likewise a malicious holder's wrong partial is not
+  attributed (GCM rejects the result). No chaincode change in this phase.
+- Ciphertext length is padded to 256-byte blocks so it does not reveal the price's digit count.
+
 ## Healthchecks
 
 Each check runs `wget --no-check-certificate https://127.0.0.1:<port>/healthz` (CA: `/cainfo`) if `wget` exists in the
 image, else `nc -z` on the port (a plain port check, so weaker). After pulling the images, verify what each image offers:
 `docker run --rm --entrypoint sh hyperledger/fabric-peer:3.1.5 -c 'command -v wget nc'` (same for fabric-orderer,
-fabric-ca), and later `docker inspect --format '{{.State.Health.Status}}' peer0.bppa.pcbd.bd`.
+fabric-ca and ipfs/kubo; the Kubo check is a POST to `/api/v0/version`), and later `docker inspect --format '{{.State.Health.Status}}' peer0.bppa.pcbd.bd`.
 
 ## TLS
 

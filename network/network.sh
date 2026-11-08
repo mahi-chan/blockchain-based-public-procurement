@@ -9,7 +9,7 @@ usage() {
   cat >&2 <<EOF
 Usage: ./network.sh <command>
 
-  up        crypto material + genesis block, then start 8 Fabric CAs, 7 orderers, 6 peers, CouchDB
+  up        crypto material + genesis block, then start 8 Fabric CAs, 7 orderers, 6 peers, CouchDB, Kubo (IPFS)
   channel   join 7 orderers (osnadmin) and 6 peers to channel '$CHANNEL', verify discovery
   enroll    register and enroll the users of users.csv at the org CAs   [--bench N]
   deploy    package, install, approve and commit the chaincode          (Phase 3, not implemented)
@@ -32,6 +32,8 @@ cmd_up() {
   compose compose-ca.yaml up -d --wait --wait-timeout 180
   info "starting orderers, peers, CouchDB"
   compose compose-net.yaml up -d --wait --wait-timeout 300
+  info "starting Kubo (IPFS API on 127.0.0.1:5001)"
+  compose compose-ipfs.yaml up -d --wait --wait-timeout 120
   info "network is up. Next: ./network.sh channel && ./network.sh enroll"
 }
 

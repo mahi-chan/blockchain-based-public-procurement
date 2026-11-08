@@ -49,17 +49,21 @@ type harness struct {
 	user    string // user passed to connect
 	attrs   map[string]string
 	env     map[string]string
+	store   *fakeStore
+	docCID  string // published tender document (set by the keygen test helper)
+	docHash string
 }
 
 func newHarness(t *testing.T) *harness {
 	return &harness{t: t, ledger: &fakeLedger{results: map[string]string{}, errs: map[string]error{}},
-		secrets: filepath.Join(t.TempDir(), "secrets"), attrs: map[string]string{"bidderId": "B001"}, env: map[string]string{}}
+		secrets: filepath.Join(t.TempDir(), "secrets"), attrs: map[string]string{"bidderId": "B001"}, env: map[string]string{}, store: newFakeStore()}
 }
 
 func (h *harness) run(args ...string) (code int, out, errOut string) {
 	var o, e bytes.Buffer
 	d := deps{
 		getenv: func(k string) string { return h.env[k] },
+		ipfs:   func() blobStore { return h.store },
 		connect: func(networkDir, user string) (ledger, error) {
 			h.user = user
 			return h.ledger, nil

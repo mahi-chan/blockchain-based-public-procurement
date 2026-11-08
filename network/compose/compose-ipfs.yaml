@@ -1,0 +1,57 @@
+# Kubo (IPFS) node for encrypted bid packages and tender documents (Phase 5). Only CIDs go on chain.
+# Run via ./network.sh up (--env-file versions.env). The RPC API is published on 127.0.0.1 only and the
+# container is NOT on the pcbd network: the Kubo RPC is unauthenticated and can reconfigure the node, so
+# no other container (peers, chaincode) may reach it. It runs --offline (no swarm, no DHT, no public
+# gateway): the demo needs one local node, and CIDs of sealed bids are not announced to the public network.
+# A production deployment would use a private swarm with a swarm key between the institutions' nodes.
+name: pcbd-ipfs
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  ipfs:
+    image: ipfs/kubo:${KUBO_VERSION:?set in versions.env}
+    container_name: ipfs.pcbd.bd
+    hostname: ipfs.pcbd.bd
+    restart: unless-stopped
+    mem_limit: 512m
+    init: true
+    user: "1000:100"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *logging
+    # The image entrypoint is replaced to bind the RPC API to 0.0.0.0 inside the container (needed for the
+    # published port) and the local gateway to loopback; the host port below stays on 127.0.0.1.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        [ -f "$$IPFS_PATH/config" ] || ipfs init --profile=server
+        ipfs config Addresses.API /ip4/0.0.0.0/tcp/5001
+        ipfs config Addresses.Gateway /ip4/127.0.0.1/tcp/8080
+        exec ipfs daemon --offline --migrate=true
+    ports:
+      - "127.0.0.1:5001:5001"
+    volumes:
+      - ipfs-data:/data/ipfs
+    networks:
+      - ipfs
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget -q -O /dev/null --post-data=ping http://127.0.0.1:5001/api/v0/version; else nc -z 127.0.0.1 5001; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+networks:
+  ipfs:
+    name: pcbd-ipfs
+
+volumes:
+  ipfs-data:

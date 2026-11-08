@@ -109,6 +109,7 @@ func (e *env) register(ids ...string) {
 func (e *env) publish(tid string, minBidders int) {
 	e.ok(e.cc.PublishTender(e.pe(t0), tid, "Road repair", "OTM", hx("doc-"+tid),
 		EstimateCommitment(tid, estimate, e.estSalt()), secAmt, minBidders, closingOf(), openingOf()))
+	e.ok(e.cc.RegisterOpeningKey(e.registrar(t0), tid, hx("opening-key-"+tid)))
 }
 
 func (e *env) bid(tid, b string, price int64) {
@@ -453,6 +454,7 @@ func TestSingleBidAndBelowMinFlags(t *testing.T) {
 	e := newEnv(t)
 	e.register("B1")
 	e.ok(e.cc.PublishTender(e.pe(t0), "T1", "x", "OTM", hx("d"), EstimateCommitment("T1", estimate, e.estSalt()), secAmt, 3, closingOf(), openingOf()))
+	e.ok(e.cc.RegisterOpeningKey(e.registrar(t0), "T1", hx("k")))
 	e.bid("T1", "B1", 10)
 	e.close("T1")
 	if e.stub.eventName != EvtTenderSealed {

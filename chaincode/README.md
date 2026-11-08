@@ -66,6 +66,7 @@ ORACLE_BANK, TOC_MEMBER, TEC_CHAIR, HOPE, REVIEW_PANEL, ENGINEER, MONITOR, ORACL
 |---|---|---|---|
 | R0 | `RegisterBidder(bidderID, regNoHash, certFingerprint)` | REGISTRAR (BPPAMSP) | new ID, no `\|` in ID, regNoHash 64-hex; status ACTIVE |
 | R1 | `PublishTender(tenderID, title, method, docHash, estimateCommitment, bidSecurityAmount, minBidders, closingAt, openingAt)` | PE_OFFICIAL (PEMSP = caller MSP) | method OTM/LTM/RFQ; `closingAt-now >= MinTenderPeriod[method]`; `openingAt >= closingAt`; hashes 64-hex; rejects an oversight-body MSP (BPPA, CAG, ACC) as PE; sets the TENDER key policy (PEMSP AND BPPAMSP) and creates the AWARD key with its policy; status PUBLISHED, Version 1 |
+| R1b | `RegisterOpeningKey(tenderID, pubKeySHA256)`, query `GetOpeningKey(tenderID)` | REGISTRAR (BPPAMSP), the dealer organisation | tender PUBLISHED; 64-hex; write-once (error if registered); stores `OPENINGKEY(tenderID)` {sha256, registeredBy, registeredAt}; key policy BPPAMSP AND CAGMSP; event OpeningKeyRegistered. `SubmitBid` is rejected until a key is registered. The registration has no recovery path: a wrong hash sent by a raw invoke cannot be replaced and makes the tender unbiddable (`pcbd opening register` computes the hash from the file, so only raw invokes are exposed). `AmendTender` never touches it: the registered hash is the trust anchor for the opening key (the PE-written tender document is not) |
 | R2 | `AmendTender(tenderID, newDocHash, newClosingAt, reasonHash)` | PE_OFFICIAL (PEMSP) | PUBLISHED; `now < ClosingAt`; `newClosingAt >= ClosingAt`; if `ClosingAt-now < 7d` then `newClosingAt >= now+7d` and flag LATE_AMENDMENT; OpeningAt shifts by the same delta; Version++; bids whose guarantee `validUntil < newClosingAt+120d` lose SecurityVerified |
 | R3 | `SubmitBid(tenderID, commitment, packageCID)` | BIDDER | registered, not debarred (`DEBARRED` and `until > now` rejects); PUBLISHED; `now < ClosingAt`; creates or replaces own bid, keeping SecurityVerified |
 | R4 | `RecordBidSecurity(tenderID, bidderID, guaranteeRef, amount, validUntil)` | ORACLE_BANK (BankOracleMSP) | bid COMMITTED; `now < OpeningAt`; `amount >= BidSecurityAmount`; `validUntil >= ClosingAt+120d` |
@@ -88,7 +89,7 @@ ORACLE_BANK, TOC_MEMBER, TEC_CHAIR, HOPE, REVIEW_PANEL, ENGINEER, MONITOR, ORACL
 Statuses: tender PUBLISHED, CLOSED, OPENED, EVALUATED, AWARD_PROPOSED, UNDER_REVIEW, AWARDED, CONTRACTED, FAILED;
 bid COMMITTED, WITHDRAWN, REVEALED, INVALID; bidder ACTIVE, DEBARRED.
 
-Events: BidderRegistered, TenderPublished, TenderAmended, BidCommitted, BidSecurityRecorded, BidWithdrawn,
+Events: BidderRegistered, TenderPublished, OpeningKeyRegistered, TenderAmended, BidCommitted, BidSecurityRecorded, BidWithdrawn,
 TenderSealed, OpeningApproved, BidRevealed, EvaluationFinalized, NotificationOfIntention, ComplaintFiled,
 ComplaintResolved, NOAIssued, BidderDebarred, PerformanceSecurityRecorded, AwardLapsed,
 MilestoneApprovalRecorded, PaymentRequested, PaymentRecorded.
@@ -109,6 +110,7 @@ is not imported.
 | `TENDER(tenderID)` | `PublishTender` (R1) | PEMSP AND BPPAMSP |
 | `AWARD(tenderID)` | `PublishTender` (R1), as an empty placeholder, policy set in the same transaction | PEMSP AND BPPAMSP AND (CAGMSP OR ACCMSP), i.e. 3-of-3 over [PE, BPPA, 1-of-2(CAG, ACC)] |
 | `COMPLAINT(tenderID,complaintID)` | `FileComplaint` (R11) | BPPAMSP AND CAGMSP (also governs `ResolveComplaint`) |
+| `OPENINGKEY(tenderID)` | `RegisterOpeningKey` (R1b) | BPPAMSP AND CAGMSP (created under the chaincode-level policy BPPA AND BCC) |
 
 `PublishTender` rejects a caller whose MSP is BPPAMSP, CAGMSP or ACCMSP: the PE must be a separate org, otherwise the
 principals of the award policy collapse.
@@ -154,6 +156,7 @@ key-level policy (new keys, BID, BIDDER, FLAG, SEAL, MILESTONE) fall under the c
 |---|---|---|
 | `RegisterBidder`, `DebarBidder` | BIDDER | BPPA, BCC |
 | `PublishTender` | TENDER, AWARD (both new) | BPPA, BCC |
+| `RegisterOpeningKey` | OPENINGKEY (new) | BPPA, BCC (any later write needs BPPA, CAG) |
 | `AmendTender` | TENDER, BID (security reset), FLAG | PE, BPPA, BCC |
 | `SubmitBid`, `RecordBidSecurity`, `WithdrawBid`, `RevealBid` | BID (RevealBid also FLAG) | BPPA, BCC |
 | `CloseTender` | TENDER, SEAL, FLAG | PE, BPPA, BCC |
@@ -169,7 +172,7 @@ PE means the peers of the tender's own `PEMSP`.
 ## State
 
 Composite keys with JSON values (each has a `docType` field): `TENDER(tenderID)`, `AWARD(tenderID)`, `BIDDER(bidderID)`,
-`BID(tenderID,bidderID)`, `SEAL(tenderID)`, `COMPLAINT(tenderID,complaintID)`,
+`BID(tenderID,bidderID)`, `OPENINGKEY(tenderID)`, `SEAL(tenderID)`, `COMPLAINT(tenderID,complaintID)`,
 `FLAG(tenderID,code,subject)`, `MILESTONE(tenderID,n)` (n zero-padded to 10 digits).
 Tender-level flags use the tenderID as `subject`.
 

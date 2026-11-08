@@ -141,3 +141,78 @@ func TestLoadRefusesLooseSecretDir(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestWritePrivateFileModesAndRefusal(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shares")
+	if err := WritePrivateFile(dir, "share-a.json", []byte("one"), false); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(filepath.Join(dir, "share-a.json"))
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("file mode %v", st.Mode().Perm())
+	}
+	sd, _ := os.Stat(dir)
+	if sd.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode %v", sd.Mode().Perm())
+	}
+	if err := WritePrivateFile(dir, "share-a.json", []byte("two"), false); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("overwrite without force: %v", err)
+	}
+	if err := WritePrivateFile(dir, "share-a.json", []byte("two"), true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadPrivateFile(filepath.Join(dir, "share-a.json"))
+	if err != nil || string(got) != "two" {
+		t.Fatalf("read back: %q %v", got, err)
+	}
+}
+
+func TestWritePrivateFileRejectsBadNamesAndOpenDirs(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "d")
+	for _, n := range []string{"", "../x", "a/b", ".hidden"} {
+		if err := WritePrivateFile(dir, n, nil, false); err == nil {
+			t.Errorf("name %q accepted", n)
+		}
+	}
+	open := t.TempDir()
+	if err := os.Chmod(open, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WritePrivateFile(open, "x.json", []byte("x"), false); err == nil {
+		t.Error("write into a world-readable directory accepted")
+	}
+}
+
+func TestReadPrivateFileRefusesOpenPermissions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "d")
+	if err := WritePrivateFile(dir, "s.json", []byte("x"), false); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "s.json")
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadPrivateFile(p); err == nil || !strings.Contains(err.Error(), "permissions") {
+		t.Fatalf("0644 file read: %v", err)
+	}
+	if _, err := ReadPrivateFile(filepath.Join(dir, "missing.json")); err == nil {
+		t.Error("missing file read succeeded")
+	}
+}
+
+func TestSecretExists(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "s")
+	ok, err := SecretExists(dir, "T1", "B001")
+	if err != nil || ok {
+		t.Fatalf("empty store: %v %v", ok, err)
+	}
+	if err := SaveSecret(dir, sample(), false); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := SecretExists(dir, "T1", "B001"); err != nil || !ok {
+		t.Fatalf("after save: %v %v", ok, err)
+	}
+	if _, err := SecretExists(dir, "../x", "B001"); err == nil {
+		t.Error("bad ID accepted")
+	}
+}

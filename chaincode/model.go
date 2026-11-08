@@ -105,6 +105,7 @@ const (
 const (
 	EvtBidderRegistered            = "BidderRegistered"
 	EvtTenderPublished             = "TenderPublished"
+	EvtOpeningKeyRegistered        = "OpeningKeyRegistered"
 	EvtTenderAmended               = "TenderAmended"
 	EvtBidCommitted                = "BidCommitted"
 	EvtBidSecurityRecorded         = "BidSecurityRecorded"
@@ -295,4 +296,13 @@ type InclusionProof struct {
 	Index      int         `json:"index"`
 	Steps      []ProofStep `json:"steps"`
 	Root       string      `json:"root"`
+}
+
+// OpeningKey anchors the SHA-256 of a tender's opening public key (public.json as printed by the dealer).
+type OpeningKey struct {
+	DocType      string `json:"docType"`
+	TenderID     string `json:"tenderID"`
+	SHA256       string `json:"sha256"`
+	RegisteredBy string `json:"registeredBy"`
+	RegisteredAt int64  `json:"registeredAt"`
 }

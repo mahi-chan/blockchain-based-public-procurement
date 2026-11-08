@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# ProcureChain-BD demo v1: from an empty machine state to a PAID milestone.
+# ProcureChain-BD demo (v1 + Phase 5): from an empty machine state to a PAID milestone.
 #
 # Brings the Fabric network up (network/network.sh), deploys the chaincode built
 # with the demo time scale (1 day = 5 s), then drives two tenders through the
 # life cycle with the pcbd CLI:
-#   DEMO-A  4 bids, opening, one wrong reveal, evaluation, award, contract, payment
+#   DEMO-A  5 sealed bids (encrypted packages in IPFS, tender opening key split 4-of-5), opening,
+#           B004 revealed by the opening committee from 4 partial decryptions, B005 reveals a wrong price,
+#           evaluation, award, contract, payment
 #   DEMO-B  a single bid (red flags)
-# Safe to re-run: it starts with `network.sh down` and wipes ./.pcbd.
+# Safe to re-run: it starts with `network.sh down` and wipes ./.pcbd and ./opening-shares/DEMO-A.
+# The Kubo (IPFS) container is started by `network.sh up` and listens on 127.0.0.1:5001.
 # Every outcome is asserted; the script exits non-zero (and never prints
 # DEMO COMPLETE) if one differs from the plan.
 #
@@ -29,12 +32,16 @@ case "$SLACK" in
 esac
 export PCBD_NETWORK="$NET"
 export PCBD_SECRETS="$ROOT/.pcbd"
+SHARES="$ROOT/opening-shares/DEMO-A" # opening-key shares of DEMO-A (gitignored, 0600 in a 0700 directory)
+PUB_A="$SHARES/public.json"
 
 step=0
 say() { step=$((step + 1)); printf '\n[%02d] %s\n' "$step" "$*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
+TMPD=""
 on_exit() {
   local rc=$?
+  if [ -n "$TMPD" ]; then rm -rf "$TMPD"; fi
   if [ "$rc" -ne 0 ]; then echo "DEMO FAILED at step $step (exit $rc)" >&2; fi
 }
 trap on_exit EXIT
@@ -65,25 +72,29 @@ if [ -f "$NET/env.sh" ]; then
   . "$NET/env.sh"
   set -u
 fi
-for tool in docker jq openssl sha256sum go peer; do
+for tool in docker jq openssl sha256sum go peer curl; do
   command -v "$tool" >/dev/null 2>&1 || die "'$tool' not found in PATH (see docs/IMPLEMENTATION_PLAN.md, Phase 0)"
 done
 docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon (is it running, and is your user in the docker group?)"
 peer version >/dev/null 2>&1 || die "'peer version' failed; install the Fabric binaries (Phase 0)"
 [ -x "$NET/network.sh" ] || die "$NET/network.sh is missing or not executable (Phases 1-3 not applied?)"
 (cd app && go build -o bin/pcbd ./cmd/pcbd)
-rm -rf "$PCBD_SECRETS"
-echo "    pcbd built, old bid secrets cleared"
+rm -rf "$PCBD_SECRETS" "$SHARES" "$ROOT/opening-shares/DEMO-B"
+TMPD=$(mktemp -d)
+echo "    pcbd built, old bid secrets and opening shares cleared"
 
 say "Starting from a clean slate: network down, up, channel, enroll, deploy chaincode (demo time scale)"
 "$NET/network.sh" down
 "$NET/network.sh" up
+IPFS_API=${PCBD_IPFS_API:-http://127.0.0.1:5001}
+curl -sf --max-time 10 -X POST "$IPFS_API/api/v0/version" >/dev/null || die "the IPFS (Kubo) API at $IPFS_API does not answer after 'network.sh up'"
+echo "    IPFS node reachable at $IPFS_API"
 "$NET/network.sh" channel
 "$NET/network.sh" enroll
 "$NET/network.sh" deploy demo
 
-say "BPPA registrar registers bidders B001-B004"
-for n in 1 2 3 4; do
+say "BPPA registrar registers bidders B001-B005"
+for n in 1 2 3 4 5; do
   id="B00$n"
   cert=""
   for f in "$NET/organizations/peerOrganizations/bppa.pcbd.bd/users/bidder$n@bppa.pcbd.bd/msp/signcerts/"*.pem; do
@@ -98,12 +109,13 @@ done
 
 LAST_CLOSING=0
 LAST_COMMIT=""
-# publish <tender> <estimate>: PE commits to the estimate and publishes an RFQ (min 3 bidders).
+# publish <tender> <estimate> [docHash]: PE commits to the estimate and publishes an RFQ (min 3 bidders).
 publish() {
-  local t=$1 est=$2 commit closing
+  local t=$1 est=$2 dochash=${3:-} commit closing
+  if [ -z "$dochash" ]; then dochash=$(sha "tender-doc-$t"); fi
   commit=$(pc lged/pe1 commit-estimate --tender "$t" --estimate "$est")
   closing=$(($(date +%s) + 8 * D + SLACK))
-  inv lged/pe1 PublishTender "$t" "Demo road $t" RFQ "$(sha "tender-doc-$t")" "$commit" 10000 3 "$closing" "$((closing + D))" >/dev/null
+  inv lged/pe1 PublishTender "$t" "Demo road $t" RFQ "$dochash" "$commit" 10000 3 "$closing" "$((closing + D))" >/dev/null
   LAST_CLOSING=$closing
   echo "    published $t (closing in $((closing - $(date +%s)))s)"
 }
@@ -116,16 +128,68 @@ bid() {
   echo "    $who submitted a sealed bid"
 }
 
-say "LGED publishes tender DEMO-A (RFQ, estimate committed, bid security 10000, min 3 bidders)"
-publish DEMO-A 1000000
+# sealed_bid <tender> <bidder user> <price>: encrypt the bid to the tender opening key, store the package in IPFS,
+# submit only the commitment and the package CID.
+sealed_bid() {
+  local t=$1 who=$2 price=$3 out
+  out=$(pc "$who" bid seal --tender "$t" --price "$price" --pub "$PUB_A" --doc-cid "$DOC_CID_A")
+  LAST_COMMIT=$(sed -n 's/^commitment=//p' <<<"$out")
+  [ -n "$LAST_COMMIT" ] || die "bid seal printed no commitment: $out"
+  pc "$who" bid submit --tender "$t" >/dev/null
+  echo "    $who submitted a sealed, encrypted bid (package $(sed -n 's/^cid=//p' <<<"$out"))"
+}
+
+say "A neutral dealer (BPPA registrar, not the procuring entity) splits the DEMO-A opening key 4-of-5 (3 LGED TOC members, 1 BPPA, 1 CAG: the PE alone cannot reach 4) and LGED puts it in the tender document"
+# keygen_to <tender> <dir>: dealer split as the neutral BPPA registrar; prints keygen's output, dies with it on failure.
+keygen_to() {
+  local out
+  out=$(pc bppa/registrar1 opening keygen --tender "$1" --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag --threshold 4 --out "$2" 2>&1) || die "opening keygen for $1 failed: $out"
+  printf '%s\n' "$out"
+}
+keygen_out=$(keygen_to DEMO-A "$SHARES")
+echo "$keygen_out"
+KEY_HASH_A=$(sed -n 's/^public.json sha256=//p' <<<"$keygen_out")
+expect "$KEY_HASH_A" "$(sha256sum "$PUB_A" | cut -c1-64)" "keygen's printed hash equals sha256 of public.json"
+[ "$(stat -c %a "$SHARES")" = "700" ] || die "opening share directory is not 0700"
+doc_out=$(pc lged/pe1 tender doc --tender DEMO-A --title "Demo road DEMO-A" --method RFQ --opening-pub "$PUB_A")
+DOC_HASH_A=$(sed -n 's/^docHash=//p' <<<"$doc_out")
+DOC_CID_A=$(sed -n 's/^cid=//p' <<<"$doc_out")
+case "$DOC_HASH_A" in
+  *[!0-9a-f]* | '') die "tender doc printed no valid docHash: $doc_out" ;;
+esac
+[ "${#DOC_HASH_A}" -eq 64 ] || die "docHash is not 64 hex characters: $DOC_HASH_A"
+echo "    tender document in IPFS: $(sed -n 's/^cid=//p' <<<"$doc_out"), docHash $DOC_HASH_A"
+
+say "LGED publishes tender DEMO-A (RFQ, estimate committed, bid security 10000, min 3 bidders, docHash binds the opening key)"
+publish DEMO-A 1000000 "$DOC_HASH_A"
 CLOSE_A=$LAST_CLOSING
-say "Four bidders submit sealed bids to DEMO-A (only commitments go on chain)"
-bid DEMO-A bppa/bidder1 950000
+say "BPPA registrar anchors the SHA-256 of the DEMO-A opening key on chain (the PE cannot change or swap it)"
+reg_out=$(pc bppa/registrar1 opening register --tender DEMO-A --pub "$PUB_A")
+echo "    $reg_out"
+expect "$reg_out" "registered opening key sha256=$KEY_HASH_A" "register printed the keygen hash"
+expect "$(pc civil/public query GetOpeningKey DEMO-A | jq -r .sha256)" "$KEY_HASH_A" "opening key hash on chain equals the dealer's hash"
+say "Five bidders submit sealed bids to DEMO-A (encrypted packages in IPFS, only commitments and CIDs on chain)"
+sealed_bid DEMO-A bppa/bidder1 950000
 COMMIT_B001=$LAST_COMMIT
-bid DEMO-A bppa/bidder2 1200000
-bid DEMO-A bppa/bidder3 700000
-bid DEMO-A bppa/bidder4 900000
-say "Bangladesh Bank records bid security for B001-B003 (B004 has none)"
+sealed_bid DEMO-A bppa/bidder2 1200000
+sealed_bid DEMO-A bppa/bidder3 700000
+sealed_bid DEMO-A bppa/bidder4 900000
+sealed_bid DEMO-A bppa/bidder5 1100000
+say "A public.json that is not the registered key is refused by bid seal (a PE-made key cannot receive bids)"
+rogue_out=$(pc bppa/registrar1 opening keygen --tender DEMO-A --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag --threshold 4 --out "$TMPD/rogue" 2>&1) || die "rogue keygen failed: $rogue_out"
+# separate secret store: bidder5 already sealed a real bid above and bid seal would refuse for that reason first
+if rogue=$(pc bppa/bidder5 --secrets "$TMPD/rogue-secrets" bid seal --tender DEMO-A --price 1 --pub "$TMPD/rogue/public.json" --doc-cid "$DOC_CID_A" 2>&1); then die "bid seal accepted an unregistered key"; fi
+case "$rogue" in
+  *"differs from the opening key registered on chain"*) echo "    ok: $rogue" ;;
+  *) die "unexpected message for an unregistered key: $rogue" ;;
+esac
+say "A bidder who re-runs 'bid seal' for the same tender is refused (the salt of the bid on chain must not be lost)"
+if again=$(pc bppa/bidder1 bid seal --tender DEMO-A --price 1 --pub "$PUB_A" --doc-cid "$DOC_CID_A" 2>&1); then die "second bid seal was accepted"; fi
+case "$again" in
+  *"secret already exists"*) echo "    ok: second bid seal refused: $again" ;;
+  *) die "unexpected message from the second bid seal: $again" ;;
+esac
+say "Bangladesh Bank records bid security for B001-B003 (B004 and B005 have none)"
 for id in B001 B002 B003; do
   inv bb/bank1 RecordBidSecurity DEMO-A "$id" "BG-$id" 10000 "$((CLOSE_A + 121 * D))" >/dev/null
   echo "    bid security recorded for $id"
@@ -134,6 +198,15 @@ done
 say "LGED publishes tender DEMO-B; only B001 bids"
 publish DEMO-B 500000
 CLOSE_B=$LAST_CLOSING
+say "SubmitBid on DEMO-B is refused while no opening key is registered for it"
+nokey_commit=$(sha "no-key-probe") # throwaway commitment: no local secret is created
+if nokey=$(pc bppa/bidder1 invoke SubmitBid DEMO-B "$nokey_commit" "ipfs://demo/DEMO-B/bidder1" 2>&1); then die "SubmitBid without an opening key was accepted"; fi
+case "$nokey" in
+  *"no opening key is registered"*) echo "    ok: $nokey" ;;
+  *) die "unexpected message for SubmitBid without a key: $nokey" ;;
+esac
+keygen_to DEMO-B "$ROOT/opening-shares/DEMO-B" >/dev/null
+pc bppa/registrar1 opening register --tender DEMO-B --pub "$ROOT/opening-shares/DEMO-B/public.json" >/dev/null
 bid DEMO-B bppa/bidder1 480000
 
 say "Waiting for the bid deadline, then closing both tenders (anyone may close)"
@@ -148,6 +221,11 @@ echo "    DEMO-A seal root: $seal_root"
 included=$(pc civil/public verify-bid --tender DEMO-A --commitment "$COMMIT_B001")
 expect "$included" "included: true" "B001 bid on the public seal"
 
+say "An opening-key holder tries a partial decryption before the tender is OPENED and is refused"
+early=$(pc lged/toc1 opening partial --tender DEMO-A --bidder B004 --share "$SHARES/lged-toc1.share.json" 2>&1 || true)
+expect "$early" "ERROR: tender DEMO-A is CLOSED, opening needs OPENED" "opening partial before OPENED"
+echo "    opening partial before OPENED refused: $early"
+
 say "Tender opening committee approves opening of DEMO-A (3 members from LGED and CAG)"
 wait_until "$((CLOSE_A + D))" "the opening time"
 inv lged/toc1 ApproveOpening DEMO-A >/dev/null
@@ -157,15 +235,52 @@ tender_a=$(pc civil/public query GetTender DEMO-A)
 status=$(jq -r .status <<<"$tender_a")
 expect "$status" "OPENED" "DEMO-A status after 3 approvals"
 
-say "Bidders reveal; B004 reveals a wrong price and is marked INVALID"
+# toc_partials <bidder>: partial decryptions of the bidder's package by lged/toc1, lged/toc2, bppa/toc-bppa and cag/toc-cag (4 of 5)
+# (partials are group elements, not secrets); prints the comma separated file list.
+toc_partials() {
+  local bidder=$1 list="" holder f
+  for holder in lged/toc1 lged/toc2 bppa/toc-bppa cag/toc-cag; do
+    f="$TMPD/$bidder-${holder//\//-}.partial.json"
+    pc "$holder" opening partial --tender DEMO-A --bidder "$bidder" --share "$SHARES/${holder//\//-}.share.json" >"$f"
+    list="$list${list:+,}$f"
+  done
+  printf '%s' "$list"
+}
+# chain_price <bidder>: price recorded on chain by the reveal.
+chain_price() { pc civil/public query GetBid DEMO-A "$1" | jq -r .price; }
+
+say "Bidders B001-B003 reveal; the opening committee's decrypted price must equal each revealed price"
+planned_price() { case "$1" in B001) echo 950000 ;; B002) echo 1200000 ;; B003) echo 700000 ;; B004) echo 900000 ;; esac; }
 for n in 1 2 3; do
+  b="B00$n"
+  want=$(planned_price "$b")
+  dec=$(pc lged/toc1 opening reveal --tender DEMO-A --bidder "$b" --pub "$PUB_A" --doc-cid "$DOC_CID_A" --partials "$(toc_partials "$b")" --dry-run)
+  expect "$dec" "decrypted price=$want" "$b package decrypted with 4 of 5 partials"
   r=$(pc "bppa/bidder$n" reveal --tender DEMO-A)
-  expect "$r" "REVEALED" "B00$n reveal"
+  expect "$r" "REVEALED" "$b reveal"
+  expect "$(chain_price "$b")" "$want" "$b price on chain equals the decrypted price"
 done
+
+say "B004 does not reveal: the opening committee reveals it from 4 partial decryptions (lged/toc1, lged/toc2, bppa/toc-bppa, cag/toc-cag)"
+toc_out=$(pc lged/toc1 opening reveal --tender DEMO-A --bidder B004 --pub "$PUB_A" --doc-cid "$DOC_CID_A" --partials "$(toc_partials B004)")
+expect "$toc_out" "status=REVEALED price=900000" "B004 TOC reveal"
+expect "$(chain_price B004)" "900000" "B004 price on chain equals the decrypted price"
+echo "    TOC revealed B004 price=$(chain_price B004)"
+
+say "The procuring entity's three TOC members (3 partials, all LGED) cannot open a package (B005 is still sealed)"
+three=$(for u in toc1 toc2 toc3; do pc "lged/$u" opening partial --tender DEMO-A --bidder B005 --share "$SHARES/lged-$u.share.json" >"$TMPD/b5-$u.json" || exit 1; done \
+  && pc lged/toc1 opening reveal --tender DEMO-A --bidder B005 --pub "$PUB_A" --doc-cid "$DOC_CID_A" \
+    --partials "$TMPD/b5-toc1.json,$TMPD/b5-toc2.json,$TMPD/b5-toc3.json" --dry-run 2>&1 || true)
+case "$three" in
+  *"need 4 distinct partials, got 3"*) echo "    ok: $three" ;;
+  *) die "three LGED partials were not refused as expected: $three" ;;
+esac
+
+say "B005 reveals a wrong price itself and is marked INVALID"
 # Deliberate negative case with a dummy salt, so nothing secret goes through argv.
 dummy_salt=$(printf 'ab%.0s' $(seq 1 32))
-r=$(inv bppa/bidder4 RevealBid DEMO-A B004 900001 "$dummy_salt")
-expect "$r" "INVALID" "B004 reveal with wrong price"
+r=$(inv bppa/bidder5 RevealBid DEMO-A B005 1100001 "$dummy_salt")
+expect "$r" "INVALID" "B005 reveal with wrong price"
 
 # Award-stage transactions (FinalizeEvaluation, ApproveAward, FinalizeAward,
 # RecordPerformanceSecurity) write the award key-level policy. The gateway should
@@ -231,7 +346,7 @@ expect "$status_a" "CONTRACTED" "DEMO-A status"
 expect "$winner" "B003" "DEMO-A winner"
 expect "$wprice" "700000" "DEMO-A price"
 expect "$ms" "PAID" "DEMO-A milestone 1"
-expect "$flags_a" "ABNORMALLY_LOW B003 | COMMITMENT_MISMATCH B004" "DEMO-A flags"
+expect "$flags_a" "ABNORMALLY_LOW B003 | COMMITMENT_MISMATCH B005" "DEMO-A flags"
 expect "$status_b" "CLOSED" "DEMO-B status"
 expect "$flags_b" "BELOW_MIN_BIDDERS DEMO-B | SINGLE_BID DEMO-B" "DEMO-B flags"
 echo "DEMO COMPLETE"

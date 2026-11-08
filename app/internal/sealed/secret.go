@@ -45,34 +45,23 @@ func checkDirMode(dir string) error {
 		return err
 	}
 	if st.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("secret directory %s has group/world permissions %v; run chmod 700 on it or choose another --secrets directory", dir, st.Mode().Perm())
+		return fmt.Errorf("the directory %s (it holds bid secrets or opening-key shares) has group/world permissions %v; run chmod 700 %s or choose another directory", dir, st.Mode().Perm(), dir)
 	}
 	return nil
 }
 
-// SaveSecret writes <dir>/<tender>-<bidder>.json with mode 0600 (dir 0700).
-// Unless force is set it refuses, atomically, to replace an existing secret:
-// losing the salt of a bid that is already on chain makes the bid unrevealable.
-func SaveSecret(dir string, s Secret, force bool) error {
-	path, err := secretPath(dir, s.TenderID, s.BidderID)
-	if err != nil {
-		return err
-	}
+// writePrivate writes data to path (inside dir, which is created 0700 and must
+// not be group/world accessible) with mode 0600. Unless force is set it refuses,
+// atomically, to replace an existing file and returns an error wrapping fs.ErrExist.
+func writePrivate(dir, path string, data []byte, force bool) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	if err := checkDirMode(dir); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
 	if !force {
 		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("secret already exists for %s/%s at %s (use --force to overwrite; the old salt is lost)", s.TenderID, s.BidderID, path)
-		}
 		if err != nil {
 			return err
 		}
@@ -81,7 +70,7 @@ func SaveSecret(dir string, s Secret, force bool) error {
 			werr = cerr
 		}
 		if werr != nil {
-			os.Remove(path) // never leave a truncated secret behind
+			os.Remove(path) // never leave a truncated file behind
 			return werr
 		}
 		return nil
@@ -103,6 +92,78 @@ func SaveSecret(dir string, s Secret, force bool) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// SaveSecret writes <dir>/<tender>-<bidder>.json with mode 0600 (dir 0700).
+// Unless force is set it refuses, atomically, to replace an existing secret:
+// losing the salt of a bid that is already on chain makes the bid unrevealable.
+func SaveSecret(dir string, s Secret, force bool) error {
+	path, err := secretPath(dir, s.TenderID, s.BidderID)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	err = writePrivate(dir, path, data, force)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("secret already exists for %s/%s at %s (use --force to overwrite; the old salt is lost)", s.TenderID, s.BidderID, path)
+	}
+	return err
+}
+
+// SecretExists reports whether a secret file for the bid is already stored, so a
+// caller can refuse before doing irreversible work (SaveSecret still refuses
+// atomically).
+func SecretExists(dir, tenderID, bidderID string) (bool, error) {
+	path, err := secretPath(dir, tenderID, bidderID)
+	if err != nil {
+		return false, err
+	}
+	_, err = os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func privateName(name string) error {
+	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+		return fmt.Errorf("invalid file name %q", name)
+	}
+	return nil
+}
+
+// WritePrivateFile stores key material (opening-key shares) as dir/name with
+// mode 0600 in a 0700 directory, with the same checks as the bid secret store.
+// An existing file is replaced only if force is set.
+func WritePrivateFile(dir, name string, data []byte, force bool) error {
+	if err := privateName(name); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, name)
+	err := writePrivate(dir, path, data, force)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%s already exists (use --force to overwrite)", path)
+	}
+	return err
+}
+
+// ReadPrivateFile reads a file written by WritePrivateFile and refuses it if the
+// file or its directory is accessible to group or others.
+func ReadPrivateFile(path string) ([]byte, error) {
+	if err := checkDirMode(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("the share/secret file %s has group/world permissions %v; run chmod 600 %s", path, st.Mode().Perm(), path)
+	}
+	return os.ReadFile(path)
 }
 
 // LoadSecret reads a secret saved by SaveSecret.

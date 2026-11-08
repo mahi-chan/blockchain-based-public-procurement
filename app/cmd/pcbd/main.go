@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"pcbd/internal/fabric"
+	"pcbd/internal/ipfs"
 	"pcbd/internal/sealed"
 )
 
@@ -33,8 +34,15 @@ type ledger interface {
 	Close()
 }
 
+// blobStore is the part of ipfs.Kubo the commands use (faked in tests).
+type blobStore interface {
+	Add(data []byte) (string, error)
+	Cat(cid string) ([]byte, error)
+}
+
 type deps struct {
 	getenv    func(string) string
+	ipfs      func() blobStore
 	connect   func(networkDir, user string) (ledger, error)
 	attribute func(networkDir, user, name string) (string, error)
 }
@@ -42,6 +50,9 @@ type deps struct {
 func realDeps() deps {
 	return deps{
 		getenv: os.Getenv,
+		ipfs: func() blobStore {
+			return ipfs.Kubo{API: os.Getenv("PCBD_IPFS_API")}
+		},
 		connect: func(networkDir, user string) (ledger, error) {
 			return fabric.Connect(networkDir, user)
 		},
@@ -69,6 +80,7 @@ Global flags (each also settable by environment variable):
   --network <dir>   network directory with organizations/ (PCBD_NETWORK, default ./network)
   --as <org/user>   identity to act as, e.g. lged/pe1 (PCBD_AS)
   --secrets <dir>   local directory for bid secrets (PCBD_SECRETS, default ./.pcbd)
+  IPFS (Kubo RPC) is read from PCBD_IPFS_API (default http://127.0.0.1:5001).
 
 Commands:
   invoke [--endorsers org1,org2] <Fn> [args...]
@@ -88,6 +100,29 @@ Commands:
   verify-bid --tender T --commitment C
                            check a commitment against the sealed Merkle root
   flags <tender>           list transparency flags raised on a tender
+
+Sealed bids and 4-of-5 threshold opening:
+  opening keygen --tender T --holders org/user,... [--threshold 4] [--out opening-shares/T] [--force]
+                           dealer split of a new tender opening key: public.json and one
+                           <org>-<user>.share.json per holder (0600 in a 0700 directory); no
+                           organisation may hold threshold shares; run on a neutral org's machine; needs no --as
+  tender doc --tender T --title S --method M --opening-pub FILE [--attach CID,...]
+                           build tender.json, add it to IPFS, print docHash=<sha256> and cid=<cid>; needs no --as
+  bid seal --tender T --price P --doc-cid CID [--pub FILE] [--force]
+                           encrypt the bid to the opening key from the tender document (its SHA-256 must
+                           equal the on-chain docHash and the key the on-chain registered hash; --pub must match), add the package to IPFS, save the
+                           secret; refuses to replace an existing secret without --force
+  bid submit --tender T    SubmitBid from the saved secret (commitment and package CID)
+  opening register --tender T --pub FILE
+                           anchor the SHA-256 of public.json on chain (RegisterOpeningKey; run as bppa/registrar1
+                           after the tender is published); bids and reveals trust only this registered hash.
+                           Write-once: the CLI hashes the file itself; a wrong hash sent by a raw
+                           'invoke RegisterOpeningKey' cannot be corrected and makes the tender unbiddable
+  opening partial --tender T --bidder B --share FILE
+                           print this holder's partial decryption; refused unless the tender is OPENED on chain
+  opening reveal --tender T --bidder B --doc-cid CID [--pub FILE] --partials F1,F2,F3,F4 [--dry-run]
+                           combine partials, decrypt, check the on-chain commitment, then RevealBid
+                           (run as a TOC member); --dry-run only prints the decrypted price
 
 Environment: PCBD_CHANNEL, PCBD_CHAINCODE, PCBD_CONTRACT, PCBD_PEER_ENDPOINT,
 PCBD_{EVALUATE,ENDORSE,SUBMIT,COMMIT}_TIMEOUT.
@@ -134,12 +169,13 @@ func run(args []string, stdout, stderr io.Writer, d deps) int {
 		return 0
 	}
 	switch cmd {
-	case "invoke", "query", "commit-estimate", "commit-bid", "reveal", "finalize-evaluation", "verify-bid", "flags":
+	case "invoke", "query", "commit-estimate", "commit-bid", "reveal", "finalize-evaluation", "verify-bid", "flags",
+		"opening", "tender", "bid":
 	default:
 		fmt.Fprintf(stderr, "pcbd: unknown command %q\n\n%s", cmd, usageText)
 		return 2
 	}
-	if c.as == "" {
+	if c.as == "" && !offline(cmd, cargs) {
 		fmt.Fprintf(stderr, "pcbd: --as <org/user> is required (or set PCBD_AS)\n")
 		return 2
 	}
@@ -161,6 +197,12 @@ func run(args []string, stdout, stderr io.Writer, d deps) int {
 		err = c.verifyBid(cargs)
 	case "flags":
 		err = c.flags(cargs)
+	case "opening":
+		err = c.opening(cargs)
+	case "tender":
+		err = c.tender(cargs)
+	case "bid":
+		err = c.bid(cargs)
 	}
 	return c.finish(err)
 }
