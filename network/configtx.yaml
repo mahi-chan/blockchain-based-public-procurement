@@ -329,8 +329,8 @@ Orderer: &OrdererDefaults
       Type: Signature
       Rule: "OutOf(5, 'BPPAOrdererMSP.admin', 'BCCOrdererMSP.admin', 'CAGOrdererMSP.admin', 'ACCOrdererMSP.admin', 'CivilOrdererMSP.admin', 'BBOrdererMSP.admin', 'FinanceOrdererMSP.admin')"
     BlockValidation:
-      Type: ImplicitOrderer
-      Rule: SMARTBFT
+      Type: ImplicitMeta
+      Rule: "ANY Writers"
   Capabilities:
     <<: *OrdererCapabilities
   SmartBFT:

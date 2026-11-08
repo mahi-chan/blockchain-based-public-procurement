@@ -66,7 +66,7 @@ done
 
 setPeerEnv bppa
 n=0
-for _ in $(seq 1 15); do
+for _ in $(seq 1 30); do
   n=$(discover --peerTLSCA "$CORE_PEER_TLS_ROOTCERT_FILE" \
     --userKey "$CORE_PEER_MSPCONFIGPATH/keystore/priv_sk" \
     --userCert "$CORE_PEER_MSPCONFIGPATH/signcerts/Admin@bppa.pcbd.bd-cert.pem" \

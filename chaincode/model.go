@@ -190,7 +190,7 @@ type Tender struct {
 	AwardedAt          int64       `json:"awardedAt"`
 	ContractedAt       int64       `json:"contractedAt"`
 	PerformanceSecRef  string      `json:"performanceSecurityRef"`
-	Cycle              int         `json:"-"` // evaluation round from AWARD; internal, not part of the JSON view
+	Cycle              int         `json:"-" metadata:"-"` // evaluation round from AWARD; internal, not part of the JSON view or the contract schema
 }
 
 // Award holds the award-stage state of a tender under its own key AWARD(tenderID), which carries the

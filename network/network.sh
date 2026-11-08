@@ -12,8 +12,8 @@ Usage: ./network.sh <command>
   up        crypto material + genesis block, then start 8 Fabric CAs, 7 orderers, 6 peers, CouchDB, Kubo (IPFS)
   channel   join 7 orderers (osnadmin) and 6 peers to channel '$CHANNEL', verify discovery
   enroll    register and enroll the users of users.csv at the org CAs   [--bench N]
-  deploy    package, install, approve and commit the chaincode          (Phase 3, not implemented)
-  smoke     peer-CLI smoke test                                        (Phase 3, not implemented)
+  deploy    build the CCaaS image, package, install, approve and commit the chaincode   [demo]
+  smoke     peer-CLI smoke test: 6 checks incl. key-level endorsement enforcement
   down      remove containers, volumes, generated material and secrets (idempotent)
 
 Prerequisites: Docker access for this user, Fabric ${FABRIC_VERSION} binaries (in \$FABRIC_SAMPLES/bin, default
@@ -48,13 +48,13 @@ cmd_enroll() {
 }
 
 cmd_deploy() {
-  echo "network.sh deploy: not implemented yet (Phase 3)" >&2
-  exit 1
+  check_docker
+  "$SCRIPT_DIR/scripts/deploy-cc.sh" "$@"
 }
 
 cmd_smoke() {
-  echo "network.sh smoke: not implemented yet (Phase 3)" >&2
-  exit 1
+  check_docker
+  "$SCRIPT_DIR/scripts/smoke.sh" "$@"
 }
 
 cmd_down() {

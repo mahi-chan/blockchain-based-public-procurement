@@ -44,7 +44,6 @@ builds the demo image. `ccaas/metadata.json` and `ccaas/connection.json` are the
 tooling must replace the PEM placeholders in `connection.json` and set `address` before packaging.
 The chaincode server certificate's subject alternative names must include the host in `address` (`procurechain-ccaas`),
 or the peer rejects the connection. Startup parses the key, certificate and client CA and fails with the file name if they are not valid PEM or do not match.
-The image build, install and smoke test have not been run yet (they need Docker).
 
 ## Determinism rules
 
@@ -211,8 +210,7 @@ All hashes are lowercase hex SHA-256.
 
 ## Limitations
 
-* Not deployed to a live Fabric network here (Docker is unavailable); verified with unit tests against an in-memory fake stub only. The key-level endorsement policies are set and checked in tests but not enforced by a real peer.
-* The CCaaS image build, install and peer-CLI smoke test have not been run (Docker access pending).
+* Deployed and exercised on a live 7-orderer BFT network (`network.sh deploy demo`, `network.sh smoke`, `scripts/demo.sh`); the peers enforce the TENDER and AWARD key-level policies (smoke: `ENDORSEMENT_POLICY_FAILURE` without PE or BPPA, or without CAG/ACC on AWARD).
 * Threshold decryption of bids is off-chain; `ApproveOpening` only records the k-of-n committee approval.
 * Conflict-of-interest checks are off-chain; the chaincode does not know who is related to whom.
 * Oracle (bank, IBAS) data is trusted through the oracle's MSP identity and role; no guarantee document or signature is verified on-chain.

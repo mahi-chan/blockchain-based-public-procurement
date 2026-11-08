@@ -101,7 +101,7 @@ services:
       - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
       - orderer.ord-bppa.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -123,7 +123,7 @@ services:
       - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
       - orderer.ord-bcc.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -145,7 +145,7 @@ services:
       - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
       - orderer.ord-cag.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -167,7 +167,7 @@ services:
       - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
       - orderer.ord-acc.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -189,7 +189,7 @@ services:
       - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
       - orderer.ord-civil.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -211,7 +211,7 @@ services:
       - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
       - orderer.ord-bb.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -233,7 +233,7 @@ services:
       - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
       - orderer.ord-finance.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -266,7 +266,7 @@ services:
       couchdb.bppa:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -292,7 +292,7 @@ services:
       - ../organizations/peerOrganizations/bcc.pcbd.bd/peers/peer0.bcc.pcbd.bd/tls:/etc/hyperledger/peer-crypto/tls:ro
       - peer0.bcc.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -318,7 +318,7 @@ services:
       - ../organizations/peerOrganizations/cag.pcbd.bd/peers/peer0.cag.pcbd.bd/tls:/etc/hyperledger/peer-crypto/tls:ro
       - peer0.cag.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -344,7 +344,7 @@ services:
       - ../organizations/peerOrganizations/acc.pcbd.bd/peers/peer0.acc.pcbd.bd/tls:/etc/hyperledger/peer-crypto/tls:ro
       - peer0.acc.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -370,7 +370,7 @@ services:
       - ../organizations/peerOrganizations/civil.pcbd.bd/peers/peer0.civil.pcbd.bd/tls:/etc/hyperledger/peer-crypto/tls:ro
       - peer0.civil.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -396,7 +396,7 @@ services:
       - ../organizations/peerOrganizations/lged.pcbd.bd/peers/peer0.lged.pcbd.bd/tls:/etc/hyperledger/peer-crypto/tls:ro
       - peer0.lged.pcbd.bd:/var/hyperledger/production
     healthcheck:
-      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9443"]
       interval: 15s
       timeout: 5s
       retries: 6

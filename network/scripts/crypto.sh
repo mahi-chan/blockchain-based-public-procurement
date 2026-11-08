@@ -85,7 +85,7 @@ registry:
       pass: $pass
       type: client
       affiliation: ""
-      maxenrollments: -1
+      maxenrollments: 1
       attrs:
         hf.Registrar.Roles: client
         hf.Registrar.Attributes: "role,bidderId"

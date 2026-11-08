@@ -3,12 +3,12 @@
 Deadline: 5 Nov 2026 · Submit to kazi@cse.ku.ac.bd (subject: "MSc <student id>, <title>")
 Plan: ~/.claude/plans/home-bot13-downloads-assignment-pdf-i-n-encapsulated-eclipse.md
 
-## System status: MVP code merged, not yet run live
-Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network, #1 chaincode, #2 client; 2026-11-08). Everything is unit/static-tested; nothing has run on Docker or Fabric yet (Docker refuses this user; Fabric binaries not installed).
+## System status: MVP runs live (branch impl/live-mvp, 2026-11-08)
+Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network, #1 chaincode, #2 client; 2026-11-08). First live run done on Docker + Fabric 3.1.5: `network.sh up/channel/enroll/deploy demo/smoke` and `scripts/demo.sh` (run twice back to back) all pass; network left DOWN. Live bugs fixed: healthchecks (images have no wget/nc), `BlockValidation` type (ImplicitMeta ANY Writers; configtxgen 3.1.5 rejects ImplicitOrderer), CA bootstrap `maxenrollments: 1`, discovery wait 30x2 s, GetTender return schema (`Cycle` needed `metadata:"-"`, unit test added). Civil must approve the definition too (a peer only runs chaincode its org approved). Gateway discovery handled the award key-level policy: no `--endorsers` fallback needed.
 - network/: Fabric 3.1.5, 7 SmartBFT orderers, 6 peers (CouchDB on BPPA), 8 Fabric CA 1.5.22 servers, TLS everywhere, generated secrets gitignored; `python3 network/tests/static_check.py` → 185 passed.
 - chaincode/: CCaaS mode with mutual TLS, `-tags demotime` (1 day = 5 s; production 86400), Dockerfile; AWARD key with PE AND BPPA AND (CAG OR ACC), complaints BPPA AND CAG (no PE veto), bidders only from BPPAMSP, TOC members only from tender PE/BPPA/CAG; 84.6% coverage, tests pass with and without demotime.
 - app/ + scripts/demo.sh: pcbd CLI (fabric-gateway, mandatory TLS, secrets never in argv, `--endorsers` fallback), demo asserts every expected outcome; 80–85% coverage.
-- Not built yet: Phase 3 deploy/smoke (network.sh deploy|smoke are stubs), Phases 6–10. Phase 5 is built offline on branch impl/phase-5-sealed-bids (PR open, not merged).
+- Phase 3 deploy/smoke built (`network/scripts/deploy-cc.sh`, `smoke.sh`, `compose/compose-cc.yaml`); Phases 6–10 not merged/built. Phase 5 is built offline on branch impl/phase-5-sealed-bids (PR open, not merged).
 
 ## Done
 - Tooling: Python venv ~/.venvs/procurechain (python-docx, pypandoc_binary/pandoc 3.9); Go 1.27.3 at ~/.local/go
@@ -31,7 +31,7 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
 
 ## In progress
 - Phase 5 MERGED (PR #4, 2026-11-08) after code + security reviews: 4-of-5 opening (no org may hold ≥ t shares), BPPA dealer, opening key anchored on chain via RegisterOpeningKey (BPPA REGISTRAR, write-once, key policy BPPA AND CAG; SubmitBid needs a registered key), docHash + registered-hash checks in bid seal/opening reveal, padded packages. Live checks still pending.
-- Phase 6 (oracle simulators + conflict-of-interest check), built offline on branch impl/phase-6-oracles.
+- Phase 6 (oracles, mutual TLS, signed attestations, `pcbd verify-attestation`, IBAS retries + dead letter, conflict-of-interest check): PR #5 passed code + security review, all fixes in (branch head 0c08268); kept OPEN by the user's choice until the live run checks it.
   - Code + tests done: `app/internal/opening` (Ed25519 Shamir 4-of-5 with a no-org-holds-threshold rule, partial decryptions, `filippo.io/edwards25519` v1.2.0), `app/internal/sealed/pkg.go` (ElGamal KEM + AES-256-GCM, AAD tenderID|bidderID), `app/internal/ipfs` (Kubo RPC client), CLI `opening keygen|partial|reveal`, `tender doc`, `bid seal|submit`; `network/compose/compose-ipfs.yaml` wired into `network.sh up/down`; static_check 208 pass; demo.sh wired (DEMO-A: encrypted bids, TOC reveal of B004, B005 wrong reveal; assertions that decrypted prices equal revealed prices).
   - PENDING LIVE VERIFICATION (no Docker/Fabric here): Task 5.3 Step 3 (Kubo container start, add/cat round trip, healthcheck, entrypoint override), Task 5.4 Step 3 (demo grep for `opening partial before OPENED`, `TOC revealed B004 price=900000`, DEMO-A `winner=B003`, flags `ABNORMALLY_LOW B003 | COMMITMENT_MISMATCH B005`), two consecutive demo runs.
   - Known limits (documented in code): dealer split (dealer sees the key while `opening keygen` runs; DKG is Task 11.5); partials carry no proof of correct decryption (a wrong partial yields `package authentication failed`, never garbage, but the faulty holder is not named); share files are plaintext 0600 on disk (real holders would keep them on a token); the OPENED check in the CLI is a convenience, the on-chain approvals are the audit trail.
@@ -39,16 +39,17 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
 ## Next
 - You: `sudo usermod -aG docker bot13` and re-login (Docker daemon refuses this user)
 - You: install Fabric 3.1.5 binaries, samples and images into ~/fabric (agent was blocked from running the external install script)
-- Then: Phase 3 deploy + smoke (Tasks 3.3–3.4: build CCaaS image, package, approvals from BPPA/CAG/ACC/BCC/LGED, commit with --signature-policy), `network.sh up/channel/enroll`, run `./scripts/demo.sh` twice; fix what the live run exposes
+- Merge the live-MVP PR; then run Phase 6 (PR #5) against the live network
 - Phases 6–10 after the live MVP works
 - You: report submission (name / student ID / teacher name, check .docx ≤15 pages, zip chaincode/, send email)
 
 ## Open questions
+- CI template staged on main at 18:43 (CLAUDE.md, .github/workflows/ci.yml, .env.ci.example, .gitignore, .claude/test-cmd) is the Python template; this project is Go. `.claude/test-cmd` runs `pytest -q tests/unit`, which doesn't exist here, so the stop hook's test step fails. Needs a Go version (`cd chaincode && go test -buildvcs=false ./... && cd ../app && go test ./...`) — user's call.
 - Opening-key trust anchor (PR #4 security re-review): `RegisterOpeningKey`/`GetOpeningKey` added to the chaincode (BPPA registrar, write-once, key policy BPPA AND CAG, `SubmitBid` needs it). `AmendTender` can no longer change the opening key; the registered hash is the trust anchor. Needs the live deploy to take effect, and the plan/report should mention rule R1b (Phase 10).
 - Phase 10 report fix (do not edit report/ in a phase PR): report/sections/04-crypto.md lines 33 and 39 must say 4-of-5 ("any four can decrypt and three cannot; the PE's three shares fall short"). Decision: threshold 4-of-5 because with 3-of-5 the PE's three TOC members could open every bid alone (security review of PR #4); also docs/IMPLEMENTATION_PLAN.md Phase 5 and Global Constraints say 3-of-5.
 - Known limit (accepted, PR #4 review): no proof that a bid package encrypts the committed bid, so a bidder can upload a garbage package and get a last look before deciding to reveal. Mitigation: bid-security forfeiture for unrevealed bids; future work: verifiable encryption / NIZK. No chaincode change in Phase 5.
 - Dealer split: keygen must run on a neutral organisation's machine and its copies be shredded (network/README.md); DKG is Task 11.5.
-- Live run: do award-stage txs need `pcbd invoke --endorsers lged,bppa,cag`, or does gateway discovery pick up key-level policies?
+- (Answered, live run) Award-stage txs do not need `--endorsers`: gateway discovery picks up the key-level policies.
 - Phase 10 doc fixes: docs/IMPLEMENTATION_PLAN.md lines 64, 136–137, 366, 385 (policies now 5 of 8, CA TLS on, no `-b admin:adminpw`); report §5.4 R14 row ("BPPA AND BCC") and "award fields kept inside the tender record" are out of date (R14 now needs the AWARD policy)
 - Name, student ID, course code/title for cover and email subject
 - Teacher's full name for "Submitted to"
