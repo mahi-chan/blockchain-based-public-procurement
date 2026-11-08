@@ -1,6 +1,8 @@
-# CI pipeline (dotclaude template: python). Stages: init → unit / typecheck / security → integration → build.
-# Every stage skips itself cleanly when the project doesn't have that part yet (no tests/integration, no Dockerfile...).
-# Actions are pinned to full commit SHAs (version in the comment). Tool versions are pinned in env below.
+# CI pipeline (dotclaude template: go). Stages: init → unit / typecheck / security → integration → build.
+# Monorepo-aware: every go.mod outside hidden/vendor/testdata dirs is a module, and each stage runs once per module.
+# Every stage skips itself cleanly when the project doesn't have that part yet (no integration tests, no Dockerfile...).
+# Actions are pinned to full commit SHAs (version in the comment). Go tools are pinned in env below and installed with
+# `go install`, which verifies them against the Go checksum database.
 name: CI
 
 # Runs on every push (any branch). Pull requests don't trigger a second run: the push run on the PR's head commit
@@ -17,11 +19,9 @@ permissions:
   contents: read                  # least privilege; no job can write to the repo
 
 env:
-  PYTHON_VERSION: "3.12"
-  RUFF: "ruff==0.17.4"
-  MYPY: "mypy==2.4.1"
-  BANDIT: "bandit==1.9.4"
-  PIP_AUDIT: "pip-audit==2.10.1"
+  STATICCHECK: "v0.8.2"
+  GOVULNCHECK: "v1.9.0"
+  GOSEC: "v2.30.0"
   GITLEAKS_VERSION: "8.30.1"
   FORCE_COLOR: "1"
 
@@ -30,56 +30,68 @@ jobs:
     name: 1 Init
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      mods: ${{ steps.mods.outputs.mods }}
+      gomod: ${{ steps.mods.outputs.gomod }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pip
-          key: pip-${{ runner.os }}-${{ env.PYTHON_VERSION }}-${{ hashFiles('**/requirements*.txt', '**/pyproject.toml') }}
-      - name: Install project
+      - name: Find Go modules
+        id: mods
         run: |
-          python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
-          if [ -f pyproject.toml ]; then pip install -e ".[dev]" || pip install -e .; fi
-          pip install pytest pytest-cov
-      - name: Lint (ruff)
+          # shortcut: module paths are space-separated, so they must not contain spaces.
+          mods=$(find . -name go.mod -not -path '*/.*/*' -not -path '*/vendor/*' -not -path '*/testdata/*' -printf '%h\n' | sort)
+          [ -n "$mods" ] || { echo "::error::No go.mod found."; exit 1; }
+          # setup-go takes one go-version-file: use the go.mod that asks for the newest Go.
+          gomod=$(for m in $mods; do echo "$(awk '$1=="go"{print $2}' "$m/go.mod") $m/go.mod"; done | sort -V | tail -1 | cut -d' ' -f2)
+          echo "Modules: $mods (Go version from $gomod)"
+          echo "mods=$(echo $mods)" >> "$GITHUB_OUTPUT"
+          echo "gomod=$gomod" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: ${{ steps.mods.outputs.gomod }}
+          cache-dependency-path: |
+            **/go.mod
+            **/go.sum
+      - name: Download modules
+        env:
+          MODS: ${{ steps.mods.outputs.mods }}
+        run: for m in $MODS; do (cd "$m" && go mod download) || exit 1; done
+      - name: Formatting (gofmt)
         run: |
-          pip install "$RUFF"
-          ruff check --output-format=github .
+          bad=$(find . -name '*.go' -not -path '*/.*/*' -not -path '*/vendor/*' -not -path '*/testdata/*' -print0 | xargs -0 -r gofmt -l)
+          [ -z "$bad" ] || { echo "::error::Not gofmt-formatted (run gofmt -w):"; echo "$bad"; exit 1; }
+      - name: Lint (go vet)
+        env:
+          MODS: ${{ steps.mods.outputs.mods }}
+        run: |
+          rc=0
+          for m in $MODS; do echo "::group::go vet $m"; (cd "$m" && go vet ./...) || rc=1; echo "::endgroup::"; done
+          exit $rc
 
   unit:
     name: 2 Unit tests
     needs: init
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      MODS: ${{ needs.init.outputs.mods }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pip
-          key: pip-${{ runner.os }}-${{ env.PYTHON_VERSION }}-${{ hashFiles('**/requirements*.txt', '**/pyproject.toml') }}
-      - name: Install project
+          go-version-file: ${{ needs.init.outputs.gomod }}
+          cache-dependency-path: |
+            **/go.mod
+            **/go.sum
+      - name: Run unit tests (race detector + coverage)
         run: |
-          python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
-          if [ -f pyproject.toml ]; then pip install -e ".[dev]" || pip install -e .; fi
-          pip install pytest pytest-cov
-      - name: Run unit tests
-        run: |
-          if [ -d tests/unit ]; then TARGET=tests/unit
-          elif [ -d tests ]; then TARGET="tests -m 'not integration'"
-          else echo "::notice::No tests/ folder yet; skipping unit tests."; exit 0; fi
-          set +e
-          eval pytest $TARGET -q --junitxml=reports/unit.xml --cov=. --cov-report=xml:reports/coverage.xml
-          rc=$?; [ $rc -eq 5 ] && { echo "::notice::No unit tests collected."; exit 0; }; exit $rc
+          mkdir -p reports; rc=0
+          for m in $MODS; do
+            echo "::group::go test $m"
+            (cd "$m" && go test -race -cover -coverprofile="$GITHUB_WORKSPACE/reports/cover-$(echo "$m" | tr './' '__').out" ./...) || rc=1
+            echo "::endgroup::"
+          done
+          exit $rc
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -93,40 +105,45 @@ jobs:
     needs: init
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      MODS: ${{ needs.init.outputs.mods }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pip
-          key: pip-${{ runner.os }}-${{ env.PYTHON_VERSION }}-${{ hashFiles('**/requirements*.txt', '**/pyproject.toml') }}
-      - name: Install project
+          go-version-file: ${{ needs.init.outputs.gomod }}
+          cache-dependency-path: |
+            **/go.mod
+            **/go.sum
+      - name: Compile (go build)
         run: |
-          python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
-          if [ -f pyproject.toml ]; then pip install -e ".[dev]" || pip install -e .; fi
-          pip install pytest pytest-cov
-      - name: mypy
+          rc=0
+          for m in $MODS; do echo "::group::go build $m"; (cd "$m" && go build ./...) || rc=1; echo "::endgroup::"; done
+          exit $rc
+      - name: staticcheck
         run: |
-          pip install "$MYPY"
-          if [ -f mypy.ini ] || grep -q '^\[tool.mypy\]' pyproject.toml 2>/dev/null; then mypy .
-          else mypy --ignore-missing-imports --exclude '(^|/)(tests|\.venv|build|dist)/' .; fi
+          go install "honnef.co/go/tools/cmd/staticcheck@$STATICCHECK"
+          rc=0
+          for m in $MODS; do echo "::group::staticcheck $m"; (cd "$m" && staticcheck ./...) || rc=1; echo "::endgroup::"; done
+          exit $rc
 
   security:
     name: 4 Security scan
     needs: init
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      MODS: ${{ needs.init.outputs.mods }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0          # full history so secret scanning sees every commit
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          go-version-file: ${{ needs.init.outputs.gomod }}
+          cache-dependency-path: |
+            **/go.mod
+            **/go.sum
       - name: Secrets in git history (gitleaks, checksum-verified)
         run: |
           base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
@@ -136,38 +153,36 @@ jobs:
           grep " $tgz\$" checksums.txt | sha256sum -c -
           tar -xzf "$tgz" gitleaks && rm -f "$tgz" checksums.txt
           ./gitleaks git . --redact --no-banner -v
-      - name: Code issues (bandit, medium+ severity)
+      - name: Vulnerable dependencies (govulncheck)
         run: |
-          pip install "$BANDIT"
-          bandit -r . -ll -x ./tests,./.venv,./venv,./build,./dist
-      - name: Vulnerable dependencies (pip-audit)
+          go install "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK"
+          rc=0
+          for m in $MODS; do echo "::group::govulncheck $m"; (cd "$m" && govulncheck ./...) || rc=1; echo "::endgroup::"; done
+          exit $rc
+      - name: Code issues (gosec, medium+ severity and confidence)
         run: |
-          pip install "$PIP_AUDIT"
-          if [ -f requirements.txt ]; then pip-audit -r requirements.txt
-          elif [ -f pyproject.toml ]; then pip-audit .
-          else echo "::notice::No dependency file; skipping pip-audit."; fi
+          go install "github.com/securego/gosec/v2/cmd/gosec@$GOSEC"
+          rc=0
+          for m in $MODS; do
+            echo "::group::gosec $m"
+            (cd "$m" && gosec -quiet -exclude-generated -severity medium -confidence medium ./...) || rc=1
+            echo "::endgroup::"
+          done
+          exit $rc
 
   integration:
     name: 5 Integration tests
-    needs: [unit]
+    needs: [init, unit]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pip
-          key: pip-${{ runner.os }}-${{ env.PYTHON_VERSION }}-${{ hashFiles('**/requirements*.txt', '**/pyproject.toml') }}
-      - name: Install project
-        run: |
-          python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
-          if [ -f pyproject.toml ]; then pip install -e ".[dev]" || pip install -e .; fi
-          pip install pytest pytest-cov
+          go-version-file: ${{ needs.init.outputs.gomod }}
+          cache-dependency-path: |
+            **/go.mod
+            **/go.sum
       - name: Load repository secrets as environment variables
         env:
           ALL_SECRETS: ${{ toJSON(secrets) }}   # values stay masked in logs
@@ -181,36 +196,41 @@ jobs:
                       continue
                   f.write(f"{k}<<__DOTCLAUDE_EOF__\n{v}\n__DOTCLAUDE_EOF__\n")
           print(f"Loaded {sum(1 for k in d if k.upper() != \"GITHUB_TOKEN\")} secret(s).")'
-      - name: Run integration tests
+      - name: Run integration tests (packages with //go:build integration tests)
         run: |
-          if [ -d tests/integration ]; then TARGET=tests/integration
-          elif [ -d tests ] && grep -rq "mark.integration" tests 2>/dev/null; then TARGET="tests -m integration"
-          else echo "::notice::No integration tests yet; skipping."; exit 0; fi
-          set +e
-          eval pytest $TARGET -q --junitxml=reports/integration.xml
-          rc=$?; [ $rc -eq 5 ] && { echo "::notice::No integration tests collected."; exit 0; }; exit $rc
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: integration-reports
-          path: reports/
-          retention-days: 7
-          if-no-files-found: ignore
+          dirs=$(grep -rlE '^//go:build .*\bintegration\b' --include='*_test.go' \
+                   --exclude-dir='.*' --exclude-dir=vendor --exclude-dir=testdata . | xargs -r -n1 dirname | sort -u)
+          [ -n "$dirs" ] || { echo "::notice::No integration tests yet (//go:build integration); skipping."; exit 0; }
+          rc=0
+          # Running from each package dir lets go pick the right module in a monorepo.
+          for d in $dirs; do echo "::group::integration $d"; (cd "$d" && go test -race -tags integration .) || rc=1; echo "::endgroup::"; done
+          exit $rc
 
   build:
     name: 6 Build
-    needs: [unit, typecheck, security, integration]
+    needs: [init, unit, typecheck, security, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      MODS: ${{ needs.init.outputs.mods }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - name: Build package
+          go-version-file: ${{ needs.init.outputs.gomod }}
+          cache-dependency-path: |
+            **/go.mod
+            **/go.sum
+      - name: Build binaries
         run: |
-          if [ -f pyproject.toml ]; then pip install build && python -m build
-          else echo "::notice::No pyproject.toml; skipping package build."; fi
+          rc=0
+          for m in $MODS; do
+            echo "::group::go build $m"
+            out="$GITHUB_WORKSPACE/dist/${m#./}/"; mkdir -p "$out"
+            (cd "$m" && go build -trimpath -o "$out" ./...) || rc=1
+            echo "::endgroup::"
+          done
+          exit $rc
       - name: Build container image
         run: |
           if [ -f Dockerfile ]; then docker build -t "${{ github.event.repository.name }}:${{ github.sha }}" .
