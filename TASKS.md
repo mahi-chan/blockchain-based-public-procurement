@@ -30,6 +30,7 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
 - Branch + PR per phase, code-reviewer + security-reviewer before merge; merging needs the user's OK
 
 ## In progress
+- LIVE RUN WORKS (2026-11-08): Docker usable via the docker group; Fabric 3.1.5 + CA 1.5.22 binaries from official release tarballs in ~/fabric/fabric-samples; images pulled. PR #6 (impl/live-mvp, head dd93e93): network up/channel/enroll verified live, Phase 3 deploy + smoke implemented (19/19 PASS incl. real-peer SBE enforcement and AWARD needing CAG/ACC), demo.sh DEMO COMPLETE twice on fresh networks. Security review APPROVE (BlockValidation ANY Writers is correct for BFT: peers verify 5-of-7 consenter signatures); code review APPROVE with fixes, all applied and re-run live. Awaiting the user's OK to merge.
 - Phase 5 MERGED (PR #4, 2026-11-08) after code + security reviews: 4-of-5 opening (no org may hold ≥ t shares), BPPA dealer, opening key anchored on chain via RegisterOpeningKey (BPPA REGISTRAR, write-once, key policy BPPA AND CAG; SubmitBid needs a registered key), docHash + registered-hash checks in bid seal/opening reveal, padded packages. Live checks still pending.
 - Phase 6 (oracles, mutual TLS, signed attestations, `pcbd verify-attestation`, IBAS retries + dead letter, conflict-of-interest check): PR #5 passed code + security review, all fixes in (branch head 0c08268); kept OPEN by the user's choice until the live run checks it.
   - Code + tests done: `app/internal/opening` (Ed25519 Shamir 4-of-5 with a no-org-holds-threshold rule, partial decryptions, `filippo.io/edwards25519` v1.2.0), `app/internal/sealed/pkg.go` (ElGamal KEM + AES-256-GCM, AAD tenderID|bidderID), `app/internal/ipfs` (Kubo RPC client), CLI `opening keygen|partial|reveal`, `tender doc`, `bid seal|submit`; `network/compose/compose-ipfs.yaml` wired into `network.sh up/down`; static_check 208 pass; demo.sh wired (DEMO-A: encrypted bids, TOC reveal of B004, B005 wrong reveal; assertions that decrypted prices equal revealed prices).
@@ -37,10 +38,9 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
   - Known limits (documented in code): dealer split (dealer sees the key while `opening keygen` runs; DKG is Task 11.5); partials carry no proof of correct decryption (a wrong partial yields `package authentication failed`, never garbage, but the faulty holder is not named); share files are plaintext 0600 on disk (real holders would keep them on a token); the OPENED check in the CLI is a convenience, the on-chain approvals are the audit trail.
 
 ## Next
-- You: `sudo usermod -aG docker bot13` and re-login (Docker daemon refuses this user)
-- You: install Fabric 3.1.5 binaries, samples and images into ~/fabric (agent was blocked from running the external install script)
-- Merge the live-MVP PR; then run Phase 6 (PR #5) against the live network
-- Phases 6–10 after the live MVP works
+- Merge PR #6, then run the live demo with PR #5 (oracles) and merge it if it passes
+- Phases 7–10 (dashboard, e2e tests incl. BFT fault tolerance, performance, docs + report fixes)
+- You: set .claude/test-cmd to the Go tests (currently `pytest -q tests/unit`, which doesn't exist here)
 - You: report submission (name / student ID / teacher name, check .docx ≤15 pages, zip chaincode/, send email)
 
 ## Open questions
