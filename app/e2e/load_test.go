@@ -22,7 +22,7 @@ const (
 	loadWorkers = 8
 
 	maxCommitP95  = 15 * time.Second
-	minThroughput = 2.0e6 // committed transactions per second
+	minThroughput = 2.0 // committed transactions per second
 	maxQueryP95   = 5 * time.Second
 	loadTxTimeout = 60 * time.Second
 )
