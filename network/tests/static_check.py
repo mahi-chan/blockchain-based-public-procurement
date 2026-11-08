@@ -348,5 +348,49 @@ check("configtx documents the availability trade-off", "--signature-policy" in o
 check("README documents trade-off and CA password rotation",
       "--signature-policy" in open(os.path.join(NET, "README.md")).read() and "rotat" in open(os.path.join(NET, "README.md")).read().lower())
 
+# ---- Phase 5: IPFS (Kubo) ----------------------------------------------------------
+ipfs_p = os.path.join(NET, "compose", "compose-ipfs.yaml")
+check("compose-ipfs.yaml exists", os.path.exists(ipfs_p))
+if os.path.exists(ipfs_p):
+    r = run(["docker", "compose", "--env-file", os.path.join(NET, "versions.env"), "-f", ipfs_p, "config", "-q"])
+    check("docker compose config -q compose/compose-ipfs.yaml (versions.env only)", r.returncode == 0, r.stderr)
+    itxt = open(ipfs_p).read()
+    isv = yaml.safe_load(itxt)["services"]
+    check("compose-ipfs: exactly one service 'ipfs'", list(isv) == ["ipfs"])
+    sv = isv["ipfs"]
+    check("compose-ipfs: image ipfs/kubo pinned through KUBO_VERSION (no latest)",
+          sv["image"].startswith("ipfs/kubo:${KUBO_VERSION") and "latest" not in itxt.replace("no latest", ""), sv["image"])
+    r = run(["docker", "compose", "--env-file", os.path.join(NET, "versions.env"), "-f", ipfs_p, "config", "--images"])
+    check("compose-ipfs: resolved image is ipfs/kubo:" + env.get("KUBO_VERSION", "?"),
+          r.stdout.strip() == "ipfs/kubo:" + env.get("KUBO_VERSION", "?"), r.stdout + r.stderr)
+    check("compose-ipfs: RPC API published on 127.0.0.1:5001 only, no other port", sv.get("ports") == ["127.0.0.1:5001:5001"], str(sv.get("ports")))
+    check("compose-ipfs: not on the pcbd network (unauthenticated RPC)", "pcbd" not in (sv.get("networks") or []) and "pcbd" not in (sv.get("networks") or {}))
+    check("compose-ipfs: own network, not external", yaml.safe_load(itxt)["networks"]["ipfs"].get("external") is None)
+    check("compose-ipfs: runs --offline (no DHT/swarm)", "ipfs daemon --offline" in itxt)
+    check("compose-ipfs: gateway stays on loopback", "Addresses.Gateway /ip4/127.0.0.1/" in itxt)
+    check("compose-ipfs: restart, mem_limit, no-new-privileges, cap_drop ALL",
+          sv.get("restart") == "unless-stopped" and "mem_limit" in sv and "no-new-privileges:true" in sv.get("security_opt", [])
+          and sv.get("cap_drop") == ["ALL"])
+    check("compose-ipfs: data in named volume ipfs-data", sv.get("volumes") == ["ipfs-data:/data/ipfs"])
+    t = sv["healthcheck"]["test"][-1]
+    check("compose-ipfs healthcheck: if wget/else nc form (POST to the RPC)",
+          t.startswith("if command -v wget >/dev/null 2>&1; then wget ") and "--post-data" in t and "/api/v0/version" in t
+          and "; else nc -z 127.0.0.1 5001; fi" in t and t.endswith("; fi") and "|| nc" not in t, t)
+    check("compose-ipfs: no credentials", not re.search(r"password|secret|swarm\.key", itxt, re.I))
+check("versions.env KUBO_VERSION is an exact v-prefixed tag", re.fullmatch(r"v\d+\.\d+\.\d+", env.get("KUBO_VERSION", "")) is not None)
+check("network.sh up starts compose-ipfs.yaml and waits for health", re.search(r"compose compose-ipfs\.yaml up -d --wait", nsh_txt) is not None)
+check("network.sh down covers compose-ipfs.yaml via the compose-*.yaml glob", "compose-*.yaml" in nsh_txt)
+check("README has an IPFS section", "## IPFS (Kubo, Phase 5)" in open(os.path.join(NET, "README.md")).read())
+check(".gitignore covers opening-shares/ (opening-key shares) and .pcbd/", "opening-shares/" in gi and ".pcbd/" in gi)
+check("no opening-key share or public.json tracked",
+      not any(re.search(r"(^|/)(share-[^/]*\.json|public\.json)$", t) for t in run(["git", "ls-files"], cwd=ROOT).stdout.split()))
+demo = os.path.join(ROOT, "scripts", "demo.sh")
+r = run(["bash", "-n", demo])
+check("bash -n scripts/demo.sh", r.returncode == 0, r.stderr)
+dtxt = open(demo).read()
+check("demo.sh uses the Phase 5 commands (keygen, tender doc, bid seal/submit, opening partial/reveal)",
+      all(x in dtxt for x in ["opening keygen", "tender doc", "bid seal", "bid submit", "opening partial", "opening reveal"]))
+check("demo.sh keeps set -euo pipefail", "set -euo pipefail" in dtxt)
+
 print(f"\n{passed} passed, {len(failures)} failed")
 sys.exit(1 if failures else 0)

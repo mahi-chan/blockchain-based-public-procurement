@@ -8,7 +8,7 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
 - network/: Fabric 3.1.5, 7 SmartBFT orderers, 6 peers (CouchDB on BPPA), 8 Fabric CA 1.5.22 servers, TLS everywhere, generated secrets gitignored; `python3 network/tests/static_check.py` → 185 passed.
 - chaincode/: CCaaS mode with mutual TLS, `-tags demotime` (1 day = 5 s; production 86400), Dockerfile; AWARD key with PE AND BPPA AND (CAG OR ACC), complaints BPPA AND CAG (no PE veto), bidders only from BPPAMSP, TOC members only from tender PE/BPPA/CAG; 84.6% coverage, tests pass with and without demotime.
 - app/ + scripts/demo.sh: pcbd CLI (fabric-gateway, mandatory TLS, secrets never in argv, `--endorsers` fallback), demo asserts every expected outcome; 80–85% coverage.
-- Not built yet: Phase 3 deploy/smoke (network.sh deploy|smoke are stubs), Phases 5–10.
+- Not built yet: Phase 3 deploy/smoke (network.sh deploy|smoke are stubs), Phases 6–10. Phase 5 is built offline on branch impl/phase-5-sealed-bids (PR open, not merged).
 
 ## Done
 - Tooling: Python venv ~/.venvs/procurechain (python-docx, pypandoc_binary/pandoc 3.9); Go 1.27.3 at ~/.local/go
@@ -30,7 +30,10 @@ Phases 1–4 of docs/IMPLEMENTATION_PLAN.md are merged into main (PRs #3 network
 - Branch + PR per phase, code-reviewer + security-reviewer before merge; merging needs the user's OK
 
 ## In progress
-- Phase 5 (sealed-bid packages, 3-of-5 threshold opening, IPFS client), built offline on branch impl/phase-5-sealed-bids
+- Phase 5 (sealed-bid packages, 3-of-5 threshold opening, IPFS client), built offline on branch impl/phase-5-sealed-bids; PR open for review, not merged.
+  - Code + tests done: `app/internal/opening` (Ed25519 Shamir 3-of-5, partial decryptions, `filippo.io/edwards25519` v1.2.0), `app/internal/sealed/pkg.go` (ElGamal KEM + AES-256-GCM, AAD tenderID|bidderID), `app/internal/ipfs` (Kubo RPC client), CLI `opening keygen|partial|reveal`, `tender doc`, `bid seal|submit`; `network/compose/compose-ipfs.yaml` wired into `network.sh up/down`; static_check 208 pass; demo.sh wired (DEMO-A: encrypted bids, TOC reveal of B004, B005 wrong reveal; assertions that decrypted prices equal revealed prices).
+  - PENDING LIVE VERIFICATION (no Docker/Fabric here): Task 5.3 Step 3 (Kubo container start, add/cat round trip, healthcheck, entrypoint override), Task 5.4 Step 3 (demo grep for `opening partial before OPENED`, `TOC revealed B004 price=900000`, DEMO-A `winner=B003`, flags `ABNORMALLY_LOW B003 | COMMITMENT_MISMATCH B005`), two consecutive demo runs.
+  - Known limits (documented in code): dealer split (dealer sees the key while `opening keygen` runs; DKG is Task 11.5); partials carry no proof of correct decryption (a wrong partial yields `package authentication failed`, never garbage, but the faulty holder is not named); share files are plaintext 0600 on disk (real holders would keep them on a token); the OPENED check in the CLI is a convenience, the on-chain approvals are the audit trail.
 
 ## Next
 - You: `sudo usermod -aG docker bot13` and re-login (Docker daemon refuses this user)
