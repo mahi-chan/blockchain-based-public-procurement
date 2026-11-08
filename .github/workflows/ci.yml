@@ -195,7 +195,8 @@ jobs:
                   if k.upper() == "GITHUB_TOKEN":
                       continue
                   f.write(f"{k}<<__DOTCLAUDE_EOF__\n{v}\n__DOTCLAUDE_EOF__\n")
-          print(f"Loaded {sum(1 for k in d if k.upper() != \"GITHUB_TOKEN\")} secret(s).")'
+          n = sum(1 for k in d if k.upper() != "GITHUB_TOKEN")
+          print(f"Loaded {n} secret(s).")'
       - name: Run integration tests (packages with //go:build integration tests)
         run: |
           dirs=$(grep -rlE '^//go:build .*\bintegration\b' --include='*_test.go' \

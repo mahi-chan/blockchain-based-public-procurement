@@ -61,7 +61,7 @@ func writePrivate(dir, path string, data []byte, force bool) error {
 		return err
 	}
 	if !force {
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- path is the caller's private-store file (fixed dir + hex-encoded IDs or an operator-chosen share path); O_EXCL, 0600
 		if err != nil {
 			return err
 		}
@@ -163,7 +163,7 @@ func ReadPrivateFile(path string) ([]byte, error) {
 	if st.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("the share/secret file %s has group/world permissions %v; run chmod 600 %s", path, st.Mode().Perm(), path)
 	}
-	return os.ReadFile(path)
+	return os.ReadFile(path) // #nosec G304 -- operator-chosen share/secret file (CLI flag); mode of file and dir checked above
 }
 
 // LoadSecret reads a secret saved by SaveSecret.
@@ -176,7 +176,7 @@ func LoadSecret(dir, tenderID, bidderID string) (Secret, error) {
 	if err := checkDirMode(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return s, err
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- path built by secretPath from the store dir and hex-encoded, validated IDs
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, fmt.Errorf("no secret for %s/%s in %s", tenderID, bidderID, dir)
 	}
