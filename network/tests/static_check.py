@@ -310,7 +310,7 @@ check("crypto.sh generates restricted per-CA server config",
 check("gitignore covers generated CA configs (under organizations/)", "network/organizations/" in gi)
 if os.path.exists(net):
     nm = yaml.safe_load(open(net))["services"]
-    check("compose-net: orderer mem_limit 512m", all(v["mem_limit"] == "512m" for n, v in nm.items() if n.startswith("orderer.")))
+    check("compose-net: orderer mem_limit defaults to 512m (CI profile may lower it)", all(v["mem_limit"] == "${MEM_ORDERER:-512m}" for n, v in nm.items() if n.startswith("orderer.")))
 
 
 # ---- round 3 -------------------------------------------------------------------

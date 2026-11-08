@@ -24,7 +24,7 @@ retry() { # retry <attempts> <sleep-seconds> <cmd...>  (any failure is retried: 
 for k in "${ORDERER_ORGS[@]}"; do
   info "osnadmin join: $(ordHost "$k")"
   joined=0
-  for attempt in 1 2 3 4 5 6 7 8; do
+  for _ in 1 2 3 4 5 6 7 8; do
     rc=0
     osnJoin "$k" || rc=$?
     [ "$rc" -eq 0 ] && { joined=1; break; }
@@ -36,7 +36,7 @@ done
 
 for k in "${ORDERER_ORGS[@]}"; do
   rel=""
-  for attempt in $(seq 1 15); do
+  for _ in $(seq 1 15); do
     rc=0
     body=$(osnList "$k") || rc=$?
     [ "$rc" -eq 1 ] && die "osnadmin channel list failed for orderer $k (see output above)"

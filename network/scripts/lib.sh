@@ -99,7 +99,10 @@ compose() {
   local f="$1" envl="$ENV_LOCAL"
   shift
   [ -f "$envl" ] || envl="$NETWORK_DIR/env.local.example" # lets `down` run without secrets
-  docker compose --env-file "$ENV_VERSIONS" --env-file "$envl" -f "$NETWORK_DIR/compose/$f" "$@"
+  local profile=()
+  # CI profile: lower memory caps for 7 GB runners (same topology); CI=true is set by Actions
+  if [ "${PCBD_PROFILE:-${CI:+ci}}" = ci ]; then profile=(--env-file "$NETWORK_DIR/ci-profile.env"); fi
+  docker compose --env-file "$ENV_VERSIONS" --env-file "$envl" "${profile[@]}" -f "$NETWORK_DIR/compose/$f" "$@"
 }
 
 ensure_docker_network() {
