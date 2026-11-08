@@ -1,17 +1,92 @@
 package main
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
 	"log"
+	"os"
 
+	"github.com/hyperledger/fabric-chaincode-go/v2/shim"
 	"github.com/hyperledger/fabric-contract-api-go/v2/contractapi"
 )
 
-func main() {
+// serverFromEnv returns a chaincode-as-a-service server when CHAINCODE_SERVER_ADDRESS is set,
+// otherwise nil (the chaincode is then started the classic way, launched by the peer).
+//
+// Environment:
+//
+//	CHAINCODE_SERVER_ADDRESS   listen address, e.g. 0.0.0.0:9999
+//	CHAINCODE_ID               package ID reported by `peer lifecycle chaincode install`
+//	CHAINCODE_TLS_DISABLED     "true" turns TLS off (local development only); anything else keeps TLS on
+//	CHAINCODE_TLS_KEY_FILE     PEM private key of the chaincode server   (TLS on)
+//	CHAINCODE_TLS_CERT_FILE    PEM certificate of the chaincode server   (TLS on)
+//	CHAINCODE_CLIENT_CA_FILE   PEM CA that signed the peer's client cert (TLS on; mutual TLS)
+func serverFromEnv(getenv func(string) string, cc shim.Chaincode) (*shim.ChaincodeServer, error) {
+	addr := getenv("CHAINCODE_SERVER_ADDRESS")
+	if addr == "" {
+		return nil, nil
+	}
+	ccid := getenv("CHAINCODE_ID")
+	if ccid == "" {
+		return nil, fmt.Errorf("CHAINCODE_ID must be set when CHAINCODE_SERVER_ADDRESS is set")
+	}
+	s := &shim.ChaincodeServer{CCID: ccid, Address: addr, CC: cc}
+	if getenv("CHAINCODE_TLS_DISABLED") == "true" {
+		s.TLSProps.Disabled = true
+		return s, nil
+	}
+	keyFile, certFile, caFile := getenv("CHAINCODE_TLS_KEY_FILE"), getenv("CHAINCODE_TLS_CERT_FILE"), getenv("CHAINCODE_CLIENT_CA_FILE")
+	var err error
+	if s.TLSProps.Key, err = readEnvFile(getenv, "CHAINCODE_TLS_KEY_FILE"); err != nil {
+		return nil, err
+	}
+	if s.TLSProps.Cert, err = readEnvFile(getenv, "CHAINCODE_TLS_CERT_FILE"); err != nil {
+		return nil, err
+	}
+	if s.TLSProps.ClientCACerts, err = readEnvFile(getenv, "CHAINCODE_CLIENT_CA_FILE"); err != nil {
+		return nil, err
+	}
+	// Fail at startup, naming the file, rather than at the first peer connection.
+	if _, err := tls.X509KeyPair(s.TLSProps.Cert, s.TLSProps.Key); err != nil {
+		return nil, fmt.Errorf("%s / %s: not a matching PEM certificate and key: %w", certFile, keyFile, err)
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM(s.TLSProps.ClientCACerts) {
+		return nil, fmt.Errorf("%s: no PEM certificate found", caFile)
+	}
+	return s, nil
+}
+
+func readEnvFile(getenv func(string) string, name string) ([]byte, error) {
+	path := getenv(name)
+	if path == "" {
+		return nil, fmt.Errorf("%s must be set (or CHAINCODE_TLS_DISABLED=true for local development)", name)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return b, nil
+}
+
+// run builds the chaincode and serves it either as a CCaaS server or the classic way.
+func run(getenv func(string) string) error {
 	cc, err := contractapi.NewChaincode(&ProcureContract{})
 	if err != nil {
-		log.Panicf("error creating ProcureChain-BD chaincode: %v", err)
+		return fmt.Errorf("error creating ProcureChain-BD chaincode: %w", err)
 	}
-	if err := cc.Start(); err != nil {
-		log.Panicf("error starting ProcureChain-BD chaincode: %v", err)
+	server, err := serverFromEnv(getenv, cc)
+	if err != nil {
+		return fmt.Errorf("invalid chaincode server configuration: %w", err)
+	}
+	if server != nil {
+		return server.Start()
+	}
+	return cc.Start()
+}
+
+func main() {
+	if err := run(os.Getenv); err != nil {
+		log.Panicf("ProcureChain-BD chaincode: %v", err)
 	}
 }

@@ -1,0 +1,9 @@
+{
+  "address": "procurechain-ccaas:9999",
+  "dial_timeout": "10s",
+  "tls_required": true,
+  "client_auth_required": true,
+  "client_key": "-----BEGIN PRIVATE KEY----- replaced by the deploy script from the peer's chaincode-client key",
+  "client_cert": "-----BEGIN CERTIFICATE----- replaced by the deploy script from the peer's chaincode-client cert",
+  "root_cert": "-----BEGIN CERTIFICATE----- replaced by the deploy script from the chaincode server's CA"
+}

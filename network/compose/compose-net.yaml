@@ -1,0 +1,449 @@
+# Orderers (7 SmartBFT consenters), peers (1 per peer org) and the BPPA CouchDB.
+# Run via ./network.sh (it passes --env-file versions.env --env-file .env.local). Needs the pcbd network
+# (created by network.sh) and the generated crypto material in ../organizations.
+name: pcbd-net
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-orderer: &orderer
+  image: hyperledger/fabric-orderer:${FABRIC_VERSION:?set in versions.env}
+  command: orderer
+  working_dir: /root
+  restart: unless-stopped
+  mem_limit: 512m
+  security_opt:
+    - no-new-privileges:true
+  logging: *logging
+  networks:
+    - pcbd
+
+x-orderer-env: &orderer-env
+  FABRIC_LOGGING_SPEC: INFO
+  ORDERER_GENERAL_LISTENADDRESS: 0.0.0.0
+  ORDERER_GENERAL_LISTENPORT: "7050"
+  ORDERER_GENERAL_LOCALMSPDIR: /var/hyperledger/orderer/msp
+  ORDERER_GENERAL_BOOTSTRAPMETHOD: none
+  # client/orderer-facing and cluster (orderer-to-orderer) TLS; cluster connections are mutual TLS
+  ORDERER_GENERAL_TLS_ENABLED: "true"
+  ORDERER_GENERAL_TLS_PRIVATEKEY: /var/hyperledger/orderer/tls/server.key
+  ORDERER_GENERAL_TLS_CERTIFICATE: /var/hyperledger/orderer/tls/server.crt
+  ORDERER_GENERAL_TLS_ROOTCAS: "[/var/hyperledger/orderer/tlsca-bundle.pem]"
+  ORDERER_GENERAL_CLUSTER_CLIENTCERTIFICATE: /var/hyperledger/orderer/tls/server.crt
+  ORDERER_GENERAL_CLUSTER_CLIENTPRIVATEKEY: /var/hyperledger/orderer/tls/server.key
+  ORDERER_GENERAL_CLUSTER_ROOTCAS: "[/var/hyperledger/orderer/tlsca-bundle.pem]"
+  # channel participation API (osnadmin) with mutual TLS: only certificates issued by this orderer
+  # organisation's TLS CA (its Admin user's TLS client cert) are accepted
+  ORDERER_CHANNELPARTICIPATION_ENABLED: "true"
+  ORDERER_ADMIN_LISTENADDRESS: 0.0.0.0:7053
+  ORDERER_ADMIN_TLS_ENABLED: "true"
+  ORDERER_ADMIN_TLS_PRIVATEKEY: /var/hyperledger/orderer/tls/server.key
+  ORDERER_ADMIN_TLS_CERTIFICATE: /var/hyperledger/orderer/tls/server.crt
+  ORDERER_ADMIN_TLS_ROOTCAS: "[/var/hyperledger/orderer/tlsca-bundle.pem]"
+  ORDERER_ADMIN_TLS_CLIENTAUTHREQUIRED: "true"
+  ORDERER_ADMIN_TLS_CLIENTROOTCAS: "[/var/hyperledger/orderer/tls/ca.crt]"
+  # operations endpoint (health, metrics): TLS, not published to the host
+  ORDERER_OPERATIONS_LISTENADDRESS: 0.0.0.0:9443
+  ORDERER_OPERATIONS_TLS_ENABLED: "true"
+  ORDERER_OPERATIONS_TLS_PRIVATEKEY: /var/hyperledger/orderer/tls/server.key
+  ORDERER_OPERATIONS_TLS_CERTIFICATE: /var/hyperledger/orderer/tls/server.crt
+  ORDERER_OPERATIONS_TLS_CLIENTAUTHREQUIRED: "false"
+  ORDERER_METRICS_PROVIDER: prometheus
+
+x-peer: &peer
+  image: hyperledger/fabric-peer:${FABRIC_VERSION:?set in versions.env}
+  command: peer node start
+  working_dir: /root
+  restart: unless-stopped
+  mem_limit: 512m
+  security_opt:
+    - no-new-privileges:true
+  logging: *logging
+  networks:
+    - pcbd
+
+x-peer-env: &peer-env
+  FABRIC_LOGGING_SPEC: INFO
+  CORE_PEER_TLS_ENABLED: "true"
+  CORE_PEER_PROFILE_ENABLED: "false"
+  CORE_PEER_TLS_CERT_FILE: /etc/hyperledger/peer-crypto/tls/server.crt
+  CORE_PEER_TLS_KEY_FILE: /etc/hyperledger/peer-crypto/tls/server.key
+  CORE_PEER_TLS_ROOTCERT_FILE: /etc/hyperledger/peer-crypto/tls/ca.crt
+  CORE_PEER_LISTENADDRESS: 0.0.0.0:7051
+  CORE_PEER_MSPCONFIGPATH: /etc/hyperledger/peer-crypto/msp
+  CORE_PEER_FILESYSTEMPATH: /var/hyperledger/production
+  CORE_PEER_GATEWAY_ENABLED: "true"
+  CORE_CHAINCODE_EXECUTETIMEOUT: 300s
+  CORE_OPERATIONS_LISTENADDRESS: 0.0.0.0:9443
+  CORE_OPERATIONS_TLS_ENABLED: "true"
+  CORE_OPERATIONS_TLS_CERT_FILE: /etc/hyperledger/peer-crypto/tls/server.crt
+  CORE_OPERATIONS_TLS_KEY_FILE: /etc/hyperledger/peer-crypto/tls/server.key
+  CORE_OPERATIONS_TLS_CLIENTAUTHREQUIRED: "false"
+  CORE_METRICS_PROVIDER: prometheus
+
+services:
+  orderer.ord-bppa.pcbd.bd:
+    <<: *orderer
+    container_name: orderer.ord-bppa.pcbd.bd
+    hostname: orderer.ord-bppa.pcbd.bd
+    environment:
+      <<: *orderer-env
+      ORDERER_GENERAL_LOCALMSPID: BPPAOrdererMSP
+    ports:
+      - "127.0.0.1:7050:7050"
+      - "127.0.0.1:7053:7053"
+    volumes:
+      - ../organizations/ordererOrganizations/ord-bppa.pcbd.bd/orderers/orderer.ord-bppa.pcbd.bd/msp:/var/hyperledger/orderer/msp:ro
+      - ../organizations/ordererOrganizations/ord-bppa.pcbd.bd/orderers/orderer.ord-bppa.pcbd.bd/tls:/var/hyperledger/orderer/tls:ro
+      - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
+      - orderer.ord-bppa.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  orderer.ord-bcc.pcbd.bd:
+    <<: *orderer
+    container_name: orderer.ord-bcc.pcbd.bd
+    hostname: orderer.ord-bcc.pcbd.bd
+    environment:
+      <<: *orderer-env
+      ORDERER_GENERAL_LOCALMSPID: BCCOrdererMSP
+    ports:
+      - "127.0.0.1:8050:7050"
+      - "127.0.0.1:8053:7053"
+    volumes:
+      - ../organizations/ordererOrganizations/ord-bcc.pcbd.bd/orderers/orderer.ord-bcc.pcbd.bd/msp:/var/hyperledger/orderer/msp:ro
+      - ../organizations/ordererOrganizations/ord-bcc.pcbd.bd/orderers/orderer.ord-bcc.pcbd.bd/tls:/var/hyperledger/orderer/tls:ro
+      - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
+      - orderer.ord-bcc.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  orderer.ord-cag.pcbd.bd:
+    <<: *orderer
+    container_name: orderer.ord-cag.pcbd.bd
+    hostname: orderer.ord-cag.pcbd.bd
+    environment:
+      <<: *orderer-env
+      ORDERER_GENERAL_LOCALMSPID: CAGOrdererMSP
+    ports:
+      - "127.0.0.1:9050:7050"
+      - "127.0.0.1:9053:7053"
+    volumes:
+      - ../organizations/ordererOrganizations/ord-cag.pcbd.bd/orderers/orderer.ord-cag.pcbd.bd/msp:/var/hyperledger/orderer/msp:ro
+      - ../organizations/ordererOrganizations/ord-cag.pcbd.bd/orderers/orderer.ord-cag.pcbd.bd/tls:/var/hyperledger/orderer/tls:ro
+      - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
+      - orderer.ord-cag.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  orderer.ord-acc.pcbd.bd:
+    <<: *orderer
+    container_name: orderer.ord-acc.pcbd.bd
+    hostname: orderer.ord-acc.pcbd.bd
+    environment:
+      <<: *orderer-env
+      ORDERER_GENERAL_LOCALMSPID: ACCOrdererMSP
+    ports:
+      - "127.0.0.1:10050:7050"
+      - "127.0.0.1:10053:7053"
+    volumes:
+      - ../organizations/ordererOrganizations/ord-acc.pcbd.bd/orderers/orderer.ord-acc.pcbd.bd/msp:/var/hyperledger/orderer/msp:ro
+      - ../organizations/ordererOrganizations/ord-acc.pcbd.bd/orderers/orderer.ord-acc.pcbd.bd/tls:/var/hyperledger/orderer/tls:ro
+      - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
+      - orderer.ord-acc.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  orderer.ord-civil.pcbd.bd:
+    <<: *orderer
+    container_name: orderer.ord-civil.pcbd.bd
+    hostname: orderer.ord-civil.pcbd.bd
+    environment:
+      <<: *orderer-env
+      ORDERER_GENERAL_LOCALMSPID: CivilOrdererMSP
+    ports:
+      - "127.0.0.1:11050:7050"
+      - "127.0.0.1:11053:7053"
+    volumes:
+      - ../organizations/ordererOrganizations/ord-civil.pcbd.bd/orderers/orderer.ord-civil.pcbd.bd/msp:/var/hyperledger/orderer/msp:ro
+      - ../organizations/ordererOrganizations/ord-civil.pcbd.bd/orderers/orderer.ord-civil.pcbd.bd/tls:/var/hyperledger/orderer/tls:ro
+      - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
+      - orderer.ord-civil.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  orderer.ord-bb.pcbd.bd:
+    <<: *orderer
+    container_name: orderer.ord-bb.pcbd.bd
+    hostname: orderer.ord-bb.pcbd.bd
+    environment:
+      <<: *orderer-env
+      ORDERER_GENERAL_LOCALMSPID: BBOrdererMSP
+    ports:
+      - "127.0.0.1:12050:7050"
+      - "127.0.0.1:12053:7053"
+    volumes:
+      - ../organizations/ordererOrganizations/ord-bb.pcbd.bd/orderers/orderer.ord-bb.pcbd.bd/msp:/var/hyperledger/orderer/msp:ro
+      - ../organizations/ordererOrganizations/ord-bb.pcbd.bd/orderers/orderer.ord-bb.pcbd.bd/tls:/var/hyperledger/orderer/tls:ro
+      - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
+      - orderer.ord-bb.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  orderer.ord-finance.pcbd.bd:
+    <<: *orderer
+    container_name: orderer.ord-finance.pcbd.bd
+    hostname: orderer.ord-finance.pcbd.bd
+    environment:
+      <<: *orderer-env
+      ORDERER_GENERAL_LOCALMSPID: FinanceOrdererMSP
+    ports:
+      - "127.0.0.1:13050:7050"
+      - "127.0.0.1:13053:7053"
+    volumes:
+      - ../organizations/ordererOrganizations/ord-finance.pcbd.bd/orderers/orderer.ord-finance.pcbd.bd/msp:/var/hyperledger/orderer/msp:ro
+      - ../organizations/ordererOrganizations/ord-finance.pcbd.bd/orderers/orderer.ord-finance.pcbd.bd/tls:/var/hyperledger/orderer/tls:ro
+      - ../organizations/ordererOrganizations/tlsca-bundle.pem:/var/hyperledger/orderer/tlsca-bundle.pem:ro
+      - orderer.ord-finance.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  peer0.bppa.pcbd.bd:
+    <<: *peer
+    container_name: peer0.bppa.pcbd.bd
+    hostname: peer0.bppa.pcbd.bd
+    environment:
+      <<: *peer-env
+      CORE_PEER_ID: peer0.bppa.pcbd.bd
+      CORE_PEER_ADDRESS: peer0.bppa.pcbd.bd:7051
+      CORE_PEER_GOSSIP_BOOTSTRAP: peer0.bppa.pcbd.bd:7051
+      CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.bppa.pcbd.bd:7051
+      CORE_PEER_LOCALMSPID: BPPAMSP
+      # used from Phase 3 (chaincode-as-a-service builder)
+      CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0bppa"}'
+      CORE_LEDGER_STATE_STATEDATABASE: CouchDB
+      CORE_LEDGER_STATE_COUCHDBCONFIG_COUCHDBADDRESS: couchdb.bppa:5984
+      CORE_LEDGER_STATE_COUCHDBCONFIG_USERNAME: ${COUCHDB_USER:?run ./network.sh up (generates .env.local)}
+      CORE_LEDGER_STATE_COUCHDBCONFIG_PASSWORD: ${COUCHDB_PASSWORD:?run ./network.sh up (generates .env.local)}
+    ports:
+      - "127.0.0.1:7051:7051"
+    volumes:
+      - ../organizations/peerOrganizations/bppa.pcbd.bd/peers/peer0.bppa.pcbd.bd/msp:/etc/hyperledger/peer-crypto/msp:ro
+      - ../organizations/peerOrganizations/bppa.pcbd.bd/peers/peer0.bppa.pcbd.bd/tls:/etc/hyperledger/peer-crypto/tls:ro
+      - peer0.bppa.pcbd.bd:/var/hyperledger/production
+    depends_on:
+      couchdb.bppa:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  peer0.bcc.pcbd.bd:
+    <<: *peer
+    container_name: peer0.bcc.pcbd.bd
+    hostname: peer0.bcc.pcbd.bd
+    environment:
+      <<: *peer-env
+      CORE_PEER_ID: peer0.bcc.pcbd.bd
+      CORE_PEER_ADDRESS: peer0.bcc.pcbd.bd:7051
+      CORE_PEER_GOSSIP_BOOTSTRAP: peer0.bcc.pcbd.bd:7051
+      CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.bcc.pcbd.bd:7051
+      CORE_PEER_LOCALMSPID: BCCMSP
+      # used from Phase 3 (chaincode-as-a-service builder)
+      CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0bcc"}'
+    ports:
+      - "127.0.0.1:8051:7051"
+    volumes:
+      - ../organizations/peerOrganizations/bcc.pcbd.bd/peers/peer0.bcc.pcbd.bd/msp:/etc/hyperledger/peer-crypto/msp:ro
+      - ../organizations/peerOrganizations/bcc.pcbd.bd/peers/peer0.bcc.pcbd.bd/tls:/etc/hyperledger/peer-crypto/tls:ro
+      - peer0.bcc.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  peer0.cag.pcbd.bd:
+    <<: *peer
+    container_name: peer0.cag.pcbd.bd
+    hostname: peer0.cag.pcbd.bd
+    environment:
+      <<: *peer-env
+      CORE_PEER_ID: peer0.cag.pcbd.bd
+      CORE_PEER_ADDRESS: peer0.cag.pcbd.bd:7051
+      CORE_PEER_GOSSIP_BOOTSTRAP: peer0.cag.pcbd.bd:7051
+      CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.cag.pcbd.bd:7051
+      CORE_PEER_LOCALMSPID: CAGMSP
+      # used from Phase 3 (chaincode-as-a-service builder)
+      CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0cag"}'
+    ports:
+      - "127.0.0.1:9051:7051"
+    volumes:
+      - ../organizations/peerOrganizations/cag.pcbd.bd/peers/peer0.cag.pcbd.bd/msp:/etc/hyperledger/peer-crypto/msp:ro
+      - ../organizations/peerOrganizations/cag.pcbd.bd/peers/peer0.cag.pcbd.bd/tls:/etc/hyperledger/peer-crypto/tls:ro
+      - peer0.cag.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  peer0.acc.pcbd.bd:
+    <<: *peer
+    container_name: peer0.acc.pcbd.bd
+    hostname: peer0.acc.pcbd.bd
+    environment:
+      <<: *peer-env
+      CORE_PEER_ID: peer0.acc.pcbd.bd
+      CORE_PEER_ADDRESS: peer0.acc.pcbd.bd:7051
+      CORE_PEER_GOSSIP_BOOTSTRAP: peer0.acc.pcbd.bd:7051
+      CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.acc.pcbd.bd:7051
+      CORE_PEER_LOCALMSPID: ACCMSP
+      # used from Phase 3 (chaincode-as-a-service builder)
+      CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0acc"}'
+    ports:
+      - "127.0.0.1:10051:7051"
+    volumes:
+      - ../organizations/peerOrganizations/acc.pcbd.bd/peers/peer0.acc.pcbd.bd/msp:/etc/hyperledger/peer-crypto/msp:ro
+      - ../organizations/peerOrganizations/acc.pcbd.bd/peers/peer0.acc.pcbd.bd/tls:/etc/hyperledger/peer-crypto/tls:ro
+      - peer0.acc.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  peer0.civil.pcbd.bd:
+    <<: *peer
+    container_name: peer0.civil.pcbd.bd
+    hostname: peer0.civil.pcbd.bd
+    environment:
+      <<: *peer-env
+      CORE_PEER_ID: peer0.civil.pcbd.bd
+      CORE_PEER_ADDRESS: peer0.civil.pcbd.bd:7051
+      CORE_PEER_GOSSIP_BOOTSTRAP: peer0.civil.pcbd.bd:7051
+      CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.civil.pcbd.bd:7051
+      CORE_PEER_LOCALMSPID: CivilMSP
+      # used from Phase 3 (chaincode-as-a-service builder)
+      CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0civil"}'
+    ports:
+      - "127.0.0.1:11051:7051"
+    volumes:
+      - ../organizations/peerOrganizations/civil.pcbd.bd/peers/peer0.civil.pcbd.bd/msp:/etc/hyperledger/peer-crypto/msp:ro
+      - ../organizations/peerOrganizations/civil.pcbd.bd/peers/peer0.civil.pcbd.bd/tls:/etc/hyperledger/peer-crypto/tls:ro
+      - peer0.civil.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  peer0.lged.pcbd.bd:
+    <<: *peer
+    container_name: peer0.lged.pcbd.bd
+    hostname: peer0.lged.pcbd.bd
+    environment:
+      <<: *peer-env
+      CORE_PEER_ID: peer0.lged.pcbd.bd
+      CORE_PEER_ADDRESS: peer0.lged.pcbd.bd:7051
+      CORE_PEER_GOSSIP_BOOTSTRAP: peer0.lged.pcbd.bd:7051
+      CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.lged.pcbd.bd:7051
+      CORE_PEER_LOCALMSPID: LGEDMSP
+      # used from Phase 3 (chaincode-as-a-service builder)
+      CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0lged"}'
+    ports:
+      - "127.0.0.1:14051:7051"
+    volumes:
+      - ../organizations/peerOrganizations/lged.pcbd.bd/peers/peer0.lged.pcbd.bd/msp:/etc/hyperledger/peer-crypto/msp:ro
+      - ../organizations/peerOrganizations/lged.pcbd.bd/peers/peer0.lged.pcbd.bd/tls:/etc/hyperledger/peer-crypto/tls:ro
+      - peer0.lged.pcbd.bd:/var/hyperledger/production
+    healthcheck:
+      test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:9443/healthz; else nc -z 127.0.0.1 9443; fi"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  couchdb.bppa:
+    image: couchdb:${COUCHDB_VERSION:?set in versions.env}
+    container_name: couchdb.bppa
+    hostname: couchdb.bppa
+    restart: unless-stopped
+    mem_limit: 768m
+    security_opt:
+      - no-new-privileges:true
+    logging: *logging
+    # Not published to the host. Fabric's CouchDB client speaks plain HTTP, so the database is only
+    # reachable from containers on the pcbd network and always requires the generated credentials.
+    environment:
+      COUCHDB_USER: ${COUCHDB_USER:?run ./network.sh up (generates .env.local)}
+      COUCHDB_PASSWORD: ${COUCHDB_PASSWORD:?run ./network.sh up (generates .env.local)}
+    volumes:
+      - couchdb.bppa:/opt/couchdb/data
+    networks:
+      - pcbd
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -u \"$$COUCHDB_USER:$$COUCHDB_PASSWORD\" http://127.0.0.1:5984/_up >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+networks:
+  pcbd:
+    external: true
+    name: pcbd
+
+volumes:
+  orderer.ord-bppa.pcbd.bd:
+  orderer.ord-bcc.pcbd.bd:
+  orderer.ord-cag.pcbd.bd:
+  orderer.ord-acc.pcbd.bd:
+  orderer.ord-civil.pcbd.bd:
+  orderer.ord-bb.pcbd.bd:
+  orderer.ord-finance.pcbd.bd:
+  peer0.bppa.pcbd.bd:
+  peer0.bcc.pcbd.bd:
+  peer0.cag.pcbd.bd:
+  peer0.acc.pcbd.bd:
+  peer0.civil.pcbd.bd:
+  peer0.lged.pcbd.bd:
+  couchdb.bppa:

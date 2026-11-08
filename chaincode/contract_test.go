@@ -15,7 +15,7 @@ import (
 
 const (
 	t0       = int64(1_700_000_000)
-	day      = int64(86400)
+	day      = SecondsPerDay
 	peMSP    = "PEOrg1MSP"
 	estimate = int64(1_000_000)
 	secAmt   = int64(5000)
@@ -51,7 +51,7 @@ func (e *env) ctx(ts int64, role, msp, id, bidderID string) *fakeCtx {
 func (e *env) registrar(ts int64) *fakeCtx { return e.ctx(ts, RoleRegistrar, MSPBPPA, "reg1", "") }
 func (e *env) pe(ts int64) *fakeCtx        { return e.ctx(ts, RolePEOfficial, peMSP, "pe1", "") }
 func (e *env) bidder(ts int64, b string) *fakeCtx {
-	return e.ctx(ts, RoleBidder, "BidderMSP", "id-"+b, b)
+	return e.ctx(ts, RoleBidder, MSPBPPA, "id-"+b, b)
 }
 func (e *env) bank(ts int64) *fakeCtx { return e.ctx(ts, RoleOracleBank, MSPBank, "bank1", "") }
 func (e *env) toc(ts int64, n int) *fakeCtx {
@@ -337,7 +337,7 @@ func TestUnregisteredAndDebarredBiddersRejected(t *testing.T) {
 	e.fail(e.cc.DebarBidder(e.registrar(t0+day), "B1", t0+99*day, ""), "orderRef")
 	e.fail(e.cc.DebarBidder(e.bidder(t0+day, "B1"), "B1", t0+99*day, "O"), "role")
 	// a BIDDER cert without bidderId attribute cannot bid
-	e.fail(e.cc.SubmitBid(e.ctx(t0+day, RoleBidder, "BidderMSP", "z", ""), "T1", c, "cid"), "bidderId")
+	e.fail(e.cc.SubmitBid(e.ctx(t0+day, RoleBidder, MSPBPPA, "z", ""), "T1", c, "cid"), "bidderId")
 }
 
 func TestBidReplaceWithdrawAndSecurity(t *testing.T) {

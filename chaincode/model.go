@@ -13,6 +13,8 @@ package main
 // MSP identifiers.
 const (
 	MSPBPPA    = "BPPAMSP"
+	MSPCAG     = "CAGMSP" // Comptroller and Auditor General: co-endorses complaints and awards
+	MSPACC     = "ACCMSP" // Anti-Corruption Commission: alternative award witness to CAG
 	MSPBank    = "BankOracleMSP"
 	MSPFinance = "FinanceMSP"
 )
@@ -125,8 +127,6 @@ const (
 
 // Rule constants. All values are illustrative; configure per Public Procurement Rules.
 const (
-	SecondsPerDay = int64(86400)
-
 	LateAmendmentWindow            = 7 * SecondsPerDay // amendment closer than this to ClosingAt is "late"
 	MinExtensionAfterLateAmendment = 7 * SecondsPerDay // a late amendment must leave at least this long
 	OpeningQuorum                  = 3                 // distinct TOC members needed to open
@@ -189,6 +189,25 @@ type Tender struct {
 	AwardedAt          int64       `json:"awardedAt"`
 	ContractedAt       int64       `json:"contractedAt"`
 	PerformanceSecRef  string      `json:"performanceSecurityRef"`
+	Cycle              int         `json:"-"` // evaluation round from AWARD; internal, not part of the JSON view
+}
+
+// Award holds the award-stage state of a tender under its own key AWARD(tenderID), which carries the
+// strict key-level endorsement policy PE AND BPPA AND (CAG OR ACC). Status is empty until
+// FinalizeEvaluation (R9); the TENDER record never holds award-stage data. GetTender merges both.
+type Award struct {
+	DocType           string   `json:"docType"`
+	TenderID          string   `json:"tenderID"`
+	Cycle             int      `json:"cycle"`  // evaluation round, +1 per FinalizeEvaluation; complaints record the round they were filed in
+	Status            string   `json:"status"` // "", EVALUATED, AWARD_PROPOSED, AWARDED, CONTRACTED or FAILED
+	OfficialEstimate  int64    `json:"officialEstimate"`
+	NonResponsive     []string `json:"nonResponsive"`
+	WinnerBidderID    string   `json:"winnerBidderID"`
+	WinningPrice      int64    `json:"winningPrice"`
+	StandstillEndsAt  int64    `json:"standstillEndsAt"`
+	AwardedAt         int64    `json:"awardedAt"`
+	ContractedAt      int64    `json:"contractedAt"`
+	PerformanceSecRef string   `json:"performanceSecurityRef"`
 }
 
 // Bidder is a registered bidder.
@@ -241,6 +260,7 @@ type Complaint struct {
 	DecisionHash string `json:"decisionHash"`
 	FiledAt      int64  `json:"filedAt"`
 	ResolvedAt   int64  `json:"resolvedAt"`
+	Cycle        int    `json:"cycle"` // AWARD evaluation round the complaint was filed in
 }
 
 // Flag is a transparency flag raised by the rules.

@@ -10,3 +10,8 @@ __pycache__/
 app/bin/
 .pcbd/
 opening-shares/
+
+# network (generated; never commit)
+network/organizations/
+network/channel-artifacts/
+network/.env.local
