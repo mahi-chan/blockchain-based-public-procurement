@@ -115,7 +115,9 @@ Sealed bids and 4-of-5 threshold opening:
   bid submit --tender T    SubmitBid from the saved secret (commitment and package CID)
   opening register --tender T --pub FILE
                            anchor the SHA-256 of public.json on chain (RegisterOpeningKey; run as bppa/registrar1
-                           after the tender is published); bids and reveals trust only this registered hash
+                           after the tender is published); bids and reveals trust only this registered hash.
+                           Write-once: the CLI hashes the file itself; a wrong hash sent by a raw
+                           'invoke RegisterOpeningKey' cannot be corrected and makes the tender unbiddable
   opening partial --tender T --bidder B --share FILE
                            print this holder's partial decryption; refused unless the tender is OPENED on chain
   opening reveal --tender T --bidder B --doc-cid CID [--pub FILE] --partials F1,F2,F3,F4 [--dry-run]

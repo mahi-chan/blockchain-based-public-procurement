@@ -140,8 +140,16 @@ sealed_bid() {
 }
 
 say "A neutral dealer (BPPA registrar, not the procuring entity) splits the DEMO-A opening key 4-of-5 (3 LGED TOC members, 1 BPPA, 1 CAG: the PE alone cannot reach 4) and LGED puts it in the tender document"
-pc bppa/registrar1 opening keygen --tender DEMO-A --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag \
-  --threshold 4 --out "$SHARES"
+# keygen_to <tender> <dir>: dealer split as the neutral BPPA registrar; prints keygen's output, dies with it on failure.
+keygen_to() {
+  local out
+  out=$(pc bppa/registrar1 opening keygen --tender "$1" --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag --threshold 4 --out "$2" 2>&1) || die "opening keygen for $1 failed: $out"
+  printf '%s\n' "$out"
+}
+keygen_out=$(keygen_to DEMO-A "$SHARES")
+echo "$keygen_out"
+KEY_HASH_A=$(sed -n 's/^public.json sha256=//p' <<<"$keygen_out")
+expect "$KEY_HASH_A" "$(sha256sum "$PUB_A" | cut -c1-64)" "keygen's printed hash equals sha256 of public.json"
 [ "$(stat -c %a "$SHARES")" = "700" ] || die "opening share directory is not 0700"
 doc_out=$(pc lged/pe1 tender doc --tender DEMO-A --title "Demo road DEMO-A" --method RFQ --opening-pub "$PUB_A")
 DOC_HASH_A=$(sed -n 's/^docHash=//p' <<<"$doc_out")
@@ -158,16 +166,8 @@ CLOSE_A=$LAST_CLOSING
 say "BPPA registrar anchors the SHA-256 of the DEMO-A opening key on chain (the PE cannot change or swap it)"
 reg_out=$(pc bppa/registrar1 opening register --tender DEMO-A --pub "$PUB_A")
 echo "    $reg_out"
-key_hash_chain=$(pc civil/public query GetOpeningKey DEMO-A | jq -r .sha256)
-expect "$reg_out" "registered opening key sha256=$key_hash_chain" "registered opening key hash on chain"
-say "A public.json that is not the registered key is refused by bid seal (a PE-made key cannot receive bids)"
-pc bppa/registrar1 opening keygen --tender DEMO-A --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag \
-  --threshold 4 --out "$TMPD/rogue" >/dev/null 2>&1
-if rogue=$(pc bppa/bidder5 bid seal --tender DEMO-A --price 1 --pub "$TMPD/rogue/public.json" --doc-cid "$DOC_CID_A" 2>&1); then die "bid seal accepted an unregistered key"; fi
-case "$rogue" in
-  *"differs from the opening key registered on chain"*) echo "    ok: $rogue" ;;
-  *) die "unexpected message for an unregistered key: $rogue" ;;
-esac
+expect "$reg_out" "registered opening key sha256=$KEY_HASH_A" "register printed the keygen hash"
+expect "$(pc civil/public query GetOpeningKey DEMO-A | jq -r .sha256)" "$KEY_HASH_A" "opening key hash on chain equals the dealer's hash"
 say "Five bidders submit sealed bids to DEMO-A (encrypted packages in IPFS, only commitments and CIDs on chain)"
 sealed_bid DEMO-A bppa/bidder1 950000
 COMMIT_B001=$LAST_COMMIT
@@ -175,6 +175,14 @@ sealed_bid DEMO-A bppa/bidder2 1200000
 sealed_bid DEMO-A bppa/bidder3 700000
 sealed_bid DEMO-A bppa/bidder4 900000
 sealed_bid DEMO-A bppa/bidder5 1100000
+say "A public.json that is not the registered key is refused by bid seal (a PE-made key cannot receive bids)"
+rogue_out=$(pc bppa/registrar1 opening keygen --tender DEMO-A --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag --threshold 4 --out "$TMPD/rogue" 2>&1) || die "rogue keygen failed: $rogue_out"
+# separate secret store: bidder5 already sealed a real bid above and bid seal would refuse for that reason first
+if rogue=$(pc bppa/bidder5 --secrets "$TMPD/rogue-secrets" bid seal --tender DEMO-A --price 1 --pub "$TMPD/rogue/public.json" --doc-cid "$DOC_CID_A" 2>&1); then die "bid seal accepted an unregistered key"; fi
+case "$rogue" in
+  *"differs from the opening key registered on chain"*) echo "    ok: $rogue" ;;
+  *) die "unexpected message for an unregistered key: $rogue" ;;
+esac
 say "A bidder who re-runs 'bid seal' for the same tender is refused (the salt of the bid on chain must not be lost)"
 if again=$(pc bppa/bidder1 bid seal --tender DEMO-A --price 1 --pub "$PUB_A" --doc-cid "$DOC_CID_A" 2>&1); then die "second bid seal was accepted"; fi
 case "$again" in
@@ -197,8 +205,7 @@ case "$nokey" in
   *"no opening key is registered"*) echo "    ok: $nokey" ;;
   *) die "unexpected message for SubmitBid without a key: $nokey" ;;
 esac
-pc bppa/registrar1 opening keygen --tender DEMO-B --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag \
-  --threshold 4 --out "$ROOT/opening-shares/DEMO-B" >/dev/null 2>&1
+keygen_to DEMO-B "$ROOT/opening-shares/DEMO-B" >/dev/null
 pc bppa/registrar1 opening register --tender DEMO-B --pub "$ROOT/opening-shares/DEMO-B/public.json" >/dev/null
 bid DEMO-B bppa/bidder1 480000
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"pcbd/internal/fabric"
 	"pcbd/internal/opening"
 	"pcbd/internal/sealed"
 )
@@ -254,7 +255,10 @@ func (c *cli) trustedKey(l ledger, tender, docCID, pubFile string) (opening.Publ
 	// The authority is the BPPA registration, not the PE-written document.
 	registered, err := l.Evaluate("GetOpeningKey", tender)
 	if err != nil {
-		return zero, fmt.Errorf("no registered opening key for tender %s: %w", tender, err)
+		if strings.Contains(fabric.ErrorMessage(err), "no opening key registered") { // chaincode's message
+			return zero, fmt.Errorf("no registered opening key for tender %s: %w", tender, err)
+		}
+		return zero, err
 	}
 	var rk struct {
 		SHA256 string `json:"sha256"`

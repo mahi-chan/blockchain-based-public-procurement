@@ -834,7 +834,7 @@ func TestBidSealRefusesKeyThatIsNotTheRegisteredOne(t *testing.T) {
 	if ok, _ := sealed.SecretExists(h.secrets, "T1", "B001"); ok {
 		t.Error("secret saved for an unregistered key")
 	}
-	h.ledger.errs["GetOpeningKey"] = errors.New("no opening key registered")
+	h.ledger.errs["GetOpeningKey"] = errors.New("no opening key registered for tender T1")
 	if code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "5", "--doc-cid", h.docCID); code != 1 || !strings.Contains(se, "no registered opening key") {
 		t.Fatalf("%d %s", code, se)
 	}
@@ -860,5 +860,15 @@ func TestOpeningRevealRefusesUnregisteredKey(t *testing.T) {
 	}
 	if len(submits(f.h, "RevealBid")) != 0 {
 		t.Fatal("revealed with an unregistered key")
+	}
+}
+
+func TestBidSealPassesOtherOpeningKeyErrorsThrough(t *testing.T) {
+	h := newSealedHarness(t)
+	keygen(t, h, "T1")
+	h.ledger.errs["GetOpeningKey"] = errors.New("peer unreachable")
+	code, _, se := h.run("--as", "bppa/bidder4", "bid", "seal", "--tender", "T1", "--price", "5", "--doc-cid", h.docCID)
+	if code != 1 || !strings.Contains(se, "peer unreachable") || strings.Contains(se, "no registered opening key") {
+		t.Fatalf("%d %s", code, se)
 	}
 }
