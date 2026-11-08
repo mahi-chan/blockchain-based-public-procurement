@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -24,6 +28,7 @@ const (
 	retryDelay            = 2 * time.Second
 	maxAttempts           = 5                      // reads and submits per event before the stream is restarted
 	backoffBase           = 500 * time.Millisecond // doubles per attempt: 0.5 s, 1 s, 2 s, 4 s
+	deadLetterAfter       = 10                     // consecutive failed rounds (of maxAttempts each) on one event
 )
 
 type ibas struct {
@@ -31,6 +36,8 @@ type ibas struct {
 	src    eventSource
 	key    *ecdsa.PrivateKey
 	attDir string // one 0600 file per signed payment advice
+	dlDir  string // dead-letter files of events that kept failing
+	fails  map[string]int
 	now    func() time.Time
 	delay  time.Duration
 	start  uint64
@@ -41,8 +48,8 @@ type ibas struct {
 	handed map[string]bool // milestones already paid or seen as paid by this process
 }
 
-func newIbas(l ledger, src eventSource, key *ecdsa.PrivateKey, attDir string, delay time.Duration, start uint64, out func(string, ...any)) *ibas {
-	return &ibas{l: l, src: src, key: key, attDir: attDir, now: time.Now, delay: delay, start: start, out: out, sleep: sleepCtx, handed: map[string]bool{}}
+func newIbas(l ledger, src eventSource, key *ecdsa.PrivateKey, attDir, dlDir string, delay time.Duration, start uint64, out func(string, ...any)) *ibas {
+	return &ibas{l: l, src: src, key: key, attDir: attDir, dlDir: dlDir, fails: map[string]int{}, now: time.Now, delay: delay, start: start, out: out, sleep: sleepCtx, handed: map[string]bool{}}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) {
@@ -61,6 +68,7 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 // event that still fails after its retries, is resubscribed from that event's block; replayed events
 // are harmless because handle checks the milestone status on the ledger before it submits.
 func (i *ibas) run(ctx context.Context) {
+	i.retryDeadLetters(ctx)
 	next := i.start
 	for ctx.Err() == nil {
 		ch, err := i.src.Events(ctx, next)
@@ -93,10 +101,77 @@ func (i *ibas) consume(ctx context.Context, ch <-chan event, next *uint64) {
 				*next = ev.Block
 			}
 			if err := i.handle(ctx, ev); err != nil {
+				var ef *eventFailure
+				if !errors.As(err, &ef) {
+					return
+				}
+				i.fails[ef.Key]++
+				if i.fails[ef.Key] >= deadLetterAfter {
+					// Poison event: park it and go on, so that later payments are not blocked behind it.
+					i.deadLetter(ef, ev.Block)
+					continue
+				}
 				*next = ev.Block // come back to this event
-				i.out("ibas: giving up on the event of block %d for now: %v", ev.Block, err)
+				i.out("ibas: giving up on the event of block %d for now (round %d of %d): %v", ev.Block, i.fails[ef.Key], deadLetterAfter, err)
 				return
 			}
+		}
+	}
+}
+
+// eventFailure is a handle error that is worth retrying; Key identifies the milestone.
+type eventFailure struct {
+	Key    string
+	Tender string
+	N      int
+	Err    error
+}
+
+func (e *eventFailure) Error() string { return e.Err.Error() }
+func (e *eventFailure) Unwrap() error { return e.Err }
+
+type deadLetter struct {
+	TenderID string `json:"tenderID"`
+	N        int    `json:"n"`
+	Block    uint64 `json:"block"`
+	Error    string `json:"error"`
+	At       int64  `json:"at"`
+}
+
+func (i *ibas) deadLetterName(tender string, n int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d", tender, n)))
+	return "dl-" + hex.EncodeToString(sum[:8]) + ".json"
+}
+
+// deadLetter parks a poison event in a 0600 file and goes on with the next one.
+func (i *ibas) deadLetter(ef *eventFailure, block uint64) {
+	data, _ := json.Marshal(deadLetter{TenderID: ef.Tender, N: ef.N, Block: block, Error: ef.Err.Error(), At: i.now().Unix()})
+	i.markHandled(ef.Key) // not retried again by this process; the next start tries it once
+	if err := sealed.WritePrivateFile(i.dlDir, i.deadLetterName(ef.Tender, ef.N), data, true); err != nil {
+		i.out("ibas: DEAD LETTER: %s milestone %d failed %d rounds (%v) and could not be written to a file: %v", ef.Tender, ef.N, deadLetterAfter, ef.Err, err)
+		return
+	}
+	i.out("ibas: DEAD LETTER: %s milestone %d failed %d rounds, parked in %s, continuing with later events: %v", ef.Tender, ef.N, deadLetterAfter, i.dlDir, ef.Err)
+}
+
+// retryDeadLetters gives every parked event one more try at start-up; a success removes its file.
+func (i *ibas) retryDeadLetters(ctx context.Context) {
+	files, _ := filepath.Glob(filepath.Join(i.dlDir, "dl-*.json"))
+	for _, f := range files {
+		data, err := sealed.ReadPrivateFile(f)
+		var dl deadLetter
+		if err != nil || json.Unmarshal(data, &dl) != nil {
+			i.out("ibas: cannot read dead-letter file %s", f)
+			continue
+		}
+		payload, _ := json.Marshal(map[string]any{"tenderID": dl.TenderID, "n": dl.N})
+		if err := i.handle(ctx, event{Name: eventPaymentRequested, Payload: payload, Block: dl.Block}); err != nil {
+			i.out("ibas: dead-letter %s milestone %d still fails: %v", dl.TenderID, dl.N, err)
+			continue
+		}
+		if ctx.Err() == nil {
+			_ = os.Remove(f)
+			i.out("ibas: dead-letter %s milestone %d resolved", dl.TenderID, dl.N)
 		}
 	}
 }
@@ -177,7 +252,7 @@ func (i *ibas) handle(ctx context.Context, ev event) error {
 		i.out("ibas: paid %s milestone %s ref %s", p.TenderID, n, ref)
 		return nil
 	}
-	return lastErr
+	return &eventFailure{Key: key, Tender: p.TenderID, N: p.N, Err: lastErr}
 }
 
 func (i *ibas) markHandled(key string) {
@@ -259,7 +334,7 @@ func runIbas(ctx context.Context, args []string, d deps) error {
 	}
 	defer l.Close()
 	var logMu sync.Mutex
-	o := newIbas(l, src, key, filepath.Join(c.stateDir, "attestations"), *delay, *start, func(format string, a ...any) {
+	o := newIbas(l, src, key, filepath.Join(c.stateDir, "attestations"), filepath.Join(c.stateDir, "dead-letter"), *delay, *start, func(format string, a ...any) {
 		logMu.Lock()
 		defer logMu.Unlock()
 		fmt.Fprintf(d.stdout, format+"\n", a...)

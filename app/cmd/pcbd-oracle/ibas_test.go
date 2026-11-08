@@ -68,6 +68,7 @@ type fakeSource struct {
 	streams [][]event // one entry per subscription
 	starts  []uint64
 	errOnce error
+	all     []event // when set, replayed from the requested block on every subscription
 }
 
 func (s *fakeSource) Events(ctx context.Context, start uint64) (<-chan event, error) {
@@ -80,6 +81,15 @@ func (s *fakeSource) Events(ctx context.Context, start uint64) (<-chan event, er
 		return nil, e
 	}
 	ch := make(chan event, 16)
+	if s.all != nil { // replay mode: every subscription gets the events from start on and stays open
+		for _, e := range s.all {
+			if e.Block >= start {
+				ch <- e
+			}
+		}
+		go func() { <-ctx.Done(); close(ch) }()
+		return ch, nil
+	}
 	if len(s.streams) > 0 {
 		for _, e := range s.streams[0] {
 			ch <- e
@@ -139,7 +149,7 @@ func testIbas(t *testing.T, l ledger, src eventSource, log *lockedBuf) *ibas {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := newIbas(l, src, key, filepath.Join(dir, "attestations"), 0, 0, func(f string, a ...any) { fmt.Fprintf(log, f+"\n", a...) })
+	o := newIbas(l, src, key, filepath.Join(dir, "attestations"), filepath.Join(dir, "dead-letter"), 0, 0, func(f string, a ...any) { fmt.Fprintf(log, f+"\n", a...) })
 	o.now = func() time.Time { return t0 }
 	o.sleep = func(context.Context, time.Duration) {}
 	return o
@@ -442,4 +452,86 @@ func TestRunIbasServesHealthzOverMutualTLSAndStops(t *testing.T) {
 	if !m.closed {
 		t.Fatal("session not closed")
 	}
+}
+
+// poisonLedger refuses payments for A/1 only.
+type poisonLedger struct {
+	*fakeMilestones
+	poisoned bool
+}
+
+func (p *poisonLedger) SubmitContext(ctx context.Context, fn string, args ...string) ([]byte, error) {
+	if p.poisoned && fn == "RecordPayment" && args[0] == "A" && args[1] == "1" {
+		p.fakeLedger.rec(nil, fn, args)
+		return nil, errors.New("chaincode: something permanent")
+	}
+	return p.fakeMilestones.SubmitContext(ctx, fn, args...)
+}
+
+func TestIbasDeadLettersPoisonEventAndContinues(t *testing.T) {
+	base := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/1": "APPROVED", "A/2": "APPROVED"}}
+	m := &poisonLedger{fakeMilestones: base, poisoned: true}
+	src := &fakeSource{all: []event{reqEvent("A", 1, 9), reqEvent("A", 2, 10)}}
+	var log lockedBuf
+	o := testIbas(t, m, src, &log)
+	runUntil(t, o, func() bool { base.mu.Lock(); defer base.mu.Unlock(); return base.status["A/2"] == "PAID" })
+	base.mu.Lock()
+	paid2 := base.status["A/2"]
+	base.mu.Unlock()
+	if paid2 != "PAID" {
+		t.Fatalf("a later payment was blocked behind the poison event: %q", log.String())
+	}
+	if !strings.Contains(log.String(), "DEAD LETTER: A milestone 1") {
+		t.Fatalf("log %q", log.String())
+	}
+	files, _ := filepath.Glob(filepath.Join(o.dlDir, "dl-*.json"))
+	if len(files) != 1 {
+		t.Fatalf("dead-letter files %v", files)
+	}
+	st, _ := os.Stat(files[0])
+	ds, _ := os.Stat(o.dlDir)
+	data, _ := os.ReadFile(files[0])
+	if st.Mode().Perm() != 0o600 || ds.Mode().Perm() != 0o700 || !strings.Contains(string(data), "something permanent") || !strings.Contains(string(data), `"n":1`) {
+		t.Fatalf("dead letter %v %v %s", st.Mode().Perm(), ds.Mode().Perm(), data)
+	}
+	n := 0
+	for _, c := range m.submits() {
+		if c.fn == "RecordPayment" && c.args[1] == "1" {
+			n++
+		}
+	}
+	if n != deadLetterAfter*maxAttempts {
+		t.Fatalf("%d attempts on the poison event, want %d", n, deadLetterAfter*maxAttempts)
+	}
+
+	// restart with the fault fixed: the dead letter is retried once and removed
+	m.poisoned = false
+	var log2 lockedBuf
+	o2 := testIbas(t, m, &fakeSource{}, &log2)
+	o2.dlDir = o.dlDir
+	runUntil(t, o2, func() bool { return strings.Contains(log2.String(), "resolved") })
+	if base.status["A/1"] != "PAID" {
+		t.Fatalf("dead letter not retried: %q", log2.String())
+	}
+	if left, _ := filepath.Glob(filepath.Join(o.dlDir, "dl-*.json")); len(left) != 0 {
+		t.Fatalf("resolved dead letter not removed: %v", left)
+	}
+	// a dead letter that still fails stays, without blocking start-up
+	m.poisoned = true
+	base.status["A/1"] = "APPROVED"
+	o.handed = map[string]bool{}
+	o.deadLetter(&eventFailure{Key: "A/1", Tender: "A", N: 1, Err: errors.New("x")}, 9)
+	var log3 lockedBuf
+	o3 := testIbas(t, m, &fakeSource{}, &log3)
+	o3.dlDir = o.dlDir
+	runUntil(t, o3, func() bool { return strings.Contains(log3.String(), "still fails") })
+	if left, _ := filepath.Glob(filepath.Join(o.dlDir, "dl-*.json")); len(left) != 1 {
+		t.Fatalf("failing dead letter removed: %v", left)
+	}
+	// a corrupt file is reported, not fatal
+	os.WriteFile(filepath.Join(o.dlDir, "dl-bad.json"), []byte("junk"), 0o600)
+	var log4 lockedBuf
+	o4 := testIbas(t, m, &fakeSource{}, &log4)
+	o4.dlDir = o.dlDir
+	runUntil(t, o4, func() bool { return strings.Contains(log4.String(), "cannot read dead-letter") })
 }

@@ -161,6 +161,9 @@ func TestVerifyAttestationPerformance(t *testing.T) {
 	if code, out, e := f.run("--kind", "performance", "--tender", "DEMO-A", "--amount", "70000"); code != 0 || !strings.HasPrefix(out, "verified performance PS-4") {
 		t.Fatalf("%d %q %q", code, out, e)
 	}
+	if code, out, _ := f.run("--kind", "performance", "--tender", "DEMO-A"); code != 0 || !strings.Contains(out, "amount 70000 was not checked against the ledger") {
+		t.Fatalf("no --amount: %d %q", code, out)
+	}
 	if code, _, e := f.run("--kind", "performance", "--tender", "DEMO-A", "--amount", "1"); code != 1 || !strings.Contains(e, "--amount") {
 		t.Fatalf("amount: %d %q", code, e)
 	}

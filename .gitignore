@@ -21,3 +21,7 @@ network/.env.local
 
 # Phase 6 oracle simulators: signing key, per-run TLS certificate, attestation log
 .pcbd-oracle/
+
+# go build outputs inside cmd/ (the only build output is app/bin/)
+app/cmd/pcbd/pcbd
+app/cmd/pcbd-oracle/pcbd-oracle

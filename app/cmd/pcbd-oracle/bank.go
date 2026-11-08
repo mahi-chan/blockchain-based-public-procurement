@@ -202,6 +202,7 @@ func (b *bank) issue(w http.ResponseWriter, r *http.Request, kind, prefix, key s
 		return
 	}
 	seq := b.seq + 1
+	b.seq = seq // a serial is never reused, even if this attempt fails ambiguously (its JWS file may exist)
 	ref := fmt.Sprintf("%s-%d", prefix, seq)
 	iat := b.now().Unix()
 	att.Claims = jws.Claims{Iss: jws.BankIssuer, Sub: ref, Iat: iat, Exp: iat + jws.Lifetime, Jti: jti}
@@ -220,12 +221,12 @@ func (b *bank) issue(w http.ResponseWriter, r *http.Request, kind, prefix, key s
 		if got, rerr := recorded(); rerr != nil || got != chainRef {
 			if rerr == nil { // definitely not on the ledger: the stored JWS is an orphan
 				_ = os.Remove(filepath.Join(b.attDir, file))
+				b.seq = seq - 1 // nothing exists under this serial: safe to hand it out again
 			}
 			writeErr(w, http.StatusBadGateway, "ledger refused: "+err.Error())
 			return
 		}
 	}
-	b.seq = seq
 	b.issued[key] = true
 	e := logEntry{Seq: seq, Kind: kind, Ref: ref, ChainRef: chainRef, TenderID: att.TenderID, BidderID: att.BidderID,
 		Amount: att.Amount, ValidUntil: att.ValidUntil, Iat: iat, JWS: token}

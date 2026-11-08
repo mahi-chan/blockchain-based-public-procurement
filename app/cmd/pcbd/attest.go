@@ -127,6 +127,9 @@ func (c *cli) verifyAttestation(args []string) error {
 		return fmt.Errorf("the ledger holds reference %q, but the JWS hashes to %q", chainRef, want)
 	}
 	fmt.Fprintf(c.out, "verified %s %s ref=%s\n", kind, att.Sub, chainRef)
+	if kind == "performance" && amount == 0 {
+		fmt.Fprintf(c.out, "note: the amount %d was not checked against the ledger (the ledger keeps none; it is only what the signed JWS says); pass --amount to compare\n", att.Amount)
+	}
 	return nil
 }
 

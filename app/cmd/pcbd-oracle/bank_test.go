@@ -479,3 +479,21 @@ func TestChaincodeIDRule(t *testing.T) {
 		t.Error("pipe accepted")
 	}
 }
+
+func TestAmbiguousFailureNeverReusesSerial(t *testing.T) {
+	f := newFake()
+	f.failOnce["RecordBidSecurity"] = errors.New("commit status timeout")
+	f.onSubmitErr = func(fn string, args []string) { f.errs["?GetBid"] = errors.New("peer down") } // the re-read fails too
+	b, srv, _ := testBank(t, f)
+	if code, _ := post(t, srv.URL+"/guarantees", g1); code != http.StatusBadGateway {
+		t.Fatalf("ambiguous failure: %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(b.attDir, "BG-1.jws")); err != nil {
+		t.Fatal("the possibly committed JWS was removed")
+	}
+	delete(f.errs, "?GetBid")
+	code, out := post(t, srv.URL+"/guarantees", g1)
+	if code != 200 || out["ref"] != "BG-2" {
+		t.Fatalf("next issue: %d %v (serial reused or 500)", code, out)
+	}
+}
