@@ -1,0 +1,142 @@
+# cryptogen input. One orderer org per oversight body (cryptogen issues orderer-OU certs only to
+# OrdererOrgs), 8 peer/application orgs. Users come from the per-org Fabric CA (Phase 2), not here.
+# Generated material goes to network/organizations/ (gitignored).
+OrdererOrgs:
+  - Name: BPPAOrderer
+    Domain: ord-bppa.pcbd.bd
+    EnableNodeOUs: true
+    Specs:
+      - Hostname: orderer
+        SANS:
+          - localhost
+          - 127.0.0.1
+  - Name: BCCOrderer
+    Domain: ord-bcc.pcbd.bd
+    EnableNodeOUs: true
+    Specs:
+      - Hostname: orderer
+        SANS:
+          - localhost
+          - 127.0.0.1
+  - Name: CAGOrderer
+    Domain: ord-cag.pcbd.bd
+    EnableNodeOUs: true
+    Specs:
+      - Hostname: orderer
+        SANS:
+          - localhost
+          - 127.0.0.1
+  - Name: ACCOrderer
+    Domain: ord-acc.pcbd.bd
+    EnableNodeOUs: true
+    Specs:
+      - Hostname: orderer
+        SANS:
+          - localhost
+          - 127.0.0.1
+  - Name: CivilOrderer
+    Domain: ord-civil.pcbd.bd
+    EnableNodeOUs: true
+    Specs:
+      - Hostname: orderer
+        SANS:
+          - localhost
+          - 127.0.0.1
+  - Name: BBOrderer
+    Domain: ord-bb.pcbd.bd
+    EnableNodeOUs: true
+    Specs:
+      - Hostname: orderer
+        SANS:
+          - localhost
+          - 127.0.0.1
+  - Name: FinanceOrderer
+    Domain: ord-finance.pcbd.bd
+    EnableNodeOUs: true
+    Specs:
+      - Hostname: orderer
+        SANS:
+          - localhost
+          - 127.0.0.1
+
+PeerOrgs:
+  - Name: BPPA
+    Domain: bppa.pcbd.bd
+    EnableNodeOUs: true
+    Template:
+      Count: 1
+      SANS:
+        - localhost
+        - 127.0.0.1
+    Users:
+      Count: 0
+  - Name: BCC
+    Domain: bcc.pcbd.bd
+    EnableNodeOUs: true
+    Template:
+      Count: 1
+      SANS:
+        - localhost
+        - 127.0.0.1
+    Users:
+      Count: 0
+  - Name: CAG
+    Domain: cag.pcbd.bd
+    EnableNodeOUs: true
+    Template:
+      Count: 1
+      SANS:
+        - localhost
+        - 127.0.0.1
+    Users:
+      Count: 0
+  - Name: ACC
+    Domain: acc.pcbd.bd
+    EnableNodeOUs: true
+    Template:
+      Count: 1
+      SANS:
+        - localhost
+        - 127.0.0.1
+    Users:
+      Count: 0
+  - Name: Civil
+    Domain: civil.pcbd.bd
+    EnableNodeOUs: true
+    Template:
+      Count: 1
+      SANS:
+        - localhost
+        - 127.0.0.1
+    Users:
+      Count: 0
+  - Name: BB
+    Domain: bb.pcbd.bd
+    EnableNodeOUs: true
+    Template:
+      Count: 0
+      SANS:
+        - localhost
+        - 127.0.0.1
+    Users:
+      Count: 0
+  - Name: Finance
+    Domain: finance.pcbd.bd
+    EnableNodeOUs: true
+    Template:
+      Count: 0
+      SANS:
+        - localhost
+        - 127.0.0.1
+    Users:
+      Count: 0
+  - Name: LGED
+    Domain: lged.pcbd.bd
+    EnableNodeOUs: true
+    Template:
+      Count: 1
+      SANS:
+        - localhost
+        - 127.0.0.1
+    Users:
+      Count: 0

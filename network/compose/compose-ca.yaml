@@ -1,0 +1,221 @@
+# One Fabric CA server per organisation. Each signs with the organisation's cryptogen CA key pair, so
+# issued certificates chain to the MSP root in the channel config. TLS is on; the server certificate
+# is issued by the same organisation's TLS CA (see scripts/crypto.sh). Bootstrap admin passwords come
+# from .env.local (generated, untracked).
+name: pcbd-ca
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-ca: &ca
+  image: hyperledger/fabric-ca:${CA_VERSION:?set in versions.env}
+  restart: unless-stopped
+  mem_limit: 128m
+  security_opt:
+    - no-new-privileges:true
+  logging: *logging
+  networks:
+    - pcbd
+  # bootstrap admin and registrar limits come from the mounted fabric-ca-server-config.yaml (no password here)
+  command: fabric-ca-server start
+  healthcheck:
+    test: ["CMD-SHELL", "if command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O /dev/null https://127.0.0.1:7054/cainfo; else nc -z 127.0.0.1 7054; fi"]
+    interval: 15s
+    timeout: 5s
+    retries: 6
+    start_period: 15s
+
+services:
+  ca.bppa.pcbd.bd:
+    <<: *ca
+    container_name: ca.bppa.pcbd.bd
+    hostname: ca.bppa.pcbd.bd
+    environment:
+      FABRIC_CA_HOME: /var/hyperledger/fabric-ca-server
+      FABRIC_CA_SERVER_CA_NAME: ca.bppa.pcbd.bd
+      FABRIC_CA_SERVER_CA_CERTFILE: /etc/hyperledger/ca-crypto/ca-cert.pem
+      FABRIC_CA_SERVER_CA_KEYFILE: /etc/hyperledger/ca-crypto/ca-key.pem
+      FABRIC_CA_SERVER_TLS_ENABLED: "true"
+      FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
+      FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
+    ports:
+      - "127.0.0.1:7054:7054"
+    volumes:
+      - ../organizations/peerOrganizations/bppa.pcbd.bd/ca/ca.bppa.pcbd.bd-cert.pem:/etc/hyperledger/ca-crypto/ca-cert.pem:ro
+      - ../organizations/peerOrganizations/bppa.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
+      - ../organizations/peerOrganizations/bppa.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
+      - ../organizations/peerOrganizations/bppa.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/bppa.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
+      - ca.bppa.pcbd.bd:/var/hyperledger/fabric-ca-server
+
+  ca.bcc.pcbd.bd:
+    <<: *ca
+    container_name: ca.bcc.pcbd.bd
+    hostname: ca.bcc.pcbd.bd
+    environment:
+      FABRIC_CA_HOME: /var/hyperledger/fabric-ca-server
+      FABRIC_CA_SERVER_CA_NAME: ca.bcc.pcbd.bd
+      FABRIC_CA_SERVER_CA_CERTFILE: /etc/hyperledger/ca-crypto/ca-cert.pem
+      FABRIC_CA_SERVER_CA_KEYFILE: /etc/hyperledger/ca-crypto/ca-key.pem
+      FABRIC_CA_SERVER_TLS_ENABLED: "true"
+      FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
+      FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
+    ports:
+      - "127.0.0.1:8054:7054"
+    volumes:
+      - ../organizations/peerOrganizations/bcc.pcbd.bd/ca/ca.bcc.pcbd.bd-cert.pem:/etc/hyperledger/ca-crypto/ca-cert.pem:ro
+      - ../organizations/peerOrganizations/bcc.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
+      - ../organizations/peerOrganizations/bcc.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
+      - ../organizations/peerOrganizations/bcc.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/bcc.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
+      - ca.bcc.pcbd.bd:/var/hyperledger/fabric-ca-server
+
+  ca.cag.pcbd.bd:
+    <<: *ca
+    container_name: ca.cag.pcbd.bd
+    hostname: ca.cag.pcbd.bd
+    environment:
+      FABRIC_CA_HOME: /var/hyperledger/fabric-ca-server
+      FABRIC_CA_SERVER_CA_NAME: ca.cag.pcbd.bd
+      FABRIC_CA_SERVER_CA_CERTFILE: /etc/hyperledger/ca-crypto/ca-cert.pem
+      FABRIC_CA_SERVER_CA_KEYFILE: /etc/hyperledger/ca-crypto/ca-key.pem
+      FABRIC_CA_SERVER_TLS_ENABLED: "true"
+      FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
+      FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
+    ports:
+      - "127.0.0.1:9054:7054"
+    volumes:
+      - ../organizations/peerOrganizations/cag.pcbd.bd/ca/ca.cag.pcbd.bd-cert.pem:/etc/hyperledger/ca-crypto/ca-cert.pem:ro
+      - ../organizations/peerOrganizations/cag.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
+      - ../organizations/peerOrganizations/cag.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
+      - ../organizations/peerOrganizations/cag.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/cag.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
+      - ca.cag.pcbd.bd:/var/hyperledger/fabric-ca-server
+
+  ca.acc.pcbd.bd:
+    <<: *ca
+    container_name: ca.acc.pcbd.bd
+    hostname: ca.acc.pcbd.bd
+    environment:
+      FABRIC_CA_HOME: /var/hyperledger/fabric-ca-server
+      FABRIC_CA_SERVER_CA_NAME: ca.acc.pcbd.bd
+      FABRIC_CA_SERVER_CA_CERTFILE: /etc/hyperledger/ca-crypto/ca-cert.pem
+      FABRIC_CA_SERVER_CA_KEYFILE: /etc/hyperledger/ca-crypto/ca-key.pem
+      FABRIC_CA_SERVER_TLS_ENABLED: "true"
+      FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
+      FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
+    ports:
+      - "127.0.0.1:10054:7054"
+    volumes:
+      - ../organizations/peerOrganizations/acc.pcbd.bd/ca/ca.acc.pcbd.bd-cert.pem:/etc/hyperledger/ca-crypto/ca-cert.pem:ro
+      - ../organizations/peerOrganizations/acc.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
+      - ../organizations/peerOrganizations/acc.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
+      - ../organizations/peerOrganizations/acc.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/acc.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
+      - ca.acc.pcbd.bd:/var/hyperledger/fabric-ca-server
+
+  ca.civil.pcbd.bd:
+    <<: *ca
+    container_name: ca.civil.pcbd.bd
+    hostname: ca.civil.pcbd.bd
+    environment:
+      FABRIC_CA_HOME: /var/hyperledger/fabric-ca-server
+      FABRIC_CA_SERVER_CA_NAME: ca.civil.pcbd.bd
+      FABRIC_CA_SERVER_CA_CERTFILE: /etc/hyperledger/ca-crypto/ca-cert.pem
+      FABRIC_CA_SERVER_CA_KEYFILE: /etc/hyperledger/ca-crypto/ca-key.pem
+      FABRIC_CA_SERVER_TLS_ENABLED: "true"
+      FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
+      FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
+    ports:
+      - "127.0.0.1:11054:7054"
+    volumes:
+      - ../organizations/peerOrganizations/civil.pcbd.bd/ca/ca.civil.pcbd.bd-cert.pem:/etc/hyperledger/ca-crypto/ca-cert.pem:ro
+      - ../organizations/peerOrganizations/civil.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
+      - ../organizations/peerOrganizations/civil.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
+      - ../organizations/peerOrganizations/civil.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/civil.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
+      - ca.civil.pcbd.bd:/var/hyperledger/fabric-ca-server
+
+  ca.bb.pcbd.bd:
+    <<: *ca
+    container_name: ca.bb.pcbd.bd
+    hostname: ca.bb.pcbd.bd
+    environment:
+      FABRIC_CA_HOME: /var/hyperledger/fabric-ca-server
+      FABRIC_CA_SERVER_CA_NAME: ca.bb.pcbd.bd
+      FABRIC_CA_SERVER_CA_CERTFILE: /etc/hyperledger/ca-crypto/ca-cert.pem
+      FABRIC_CA_SERVER_CA_KEYFILE: /etc/hyperledger/ca-crypto/ca-key.pem
+      FABRIC_CA_SERVER_TLS_ENABLED: "true"
+      FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
+      FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
+    ports:
+      - "127.0.0.1:12054:7054"
+    volumes:
+      - ../organizations/peerOrganizations/bb.pcbd.bd/ca/ca.bb.pcbd.bd-cert.pem:/etc/hyperledger/ca-crypto/ca-cert.pem:ro
+      - ../organizations/peerOrganizations/bb.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
+      - ../organizations/peerOrganizations/bb.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
+      - ../organizations/peerOrganizations/bb.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/bb.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
+      - ca.bb.pcbd.bd:/var/hyperledger/fabric-ca-server
+
+  ca.finance.pcbd.bd:
+    <<: *ca
+    container_name: ca.finance.pcbd.bd
+    hostname: ca.finance.pcbd.bd
+    environment:
+      FABRIC_CA_HOME: /var/hyperledger/fabric-ca-server
+      FABRIC_CA_SERVER_CA_NAME: ca.finance.pcbd.bd
+      FABRIC_CA_SERVER_CA_CERTFILE: /etc/hyperledger/ca-crypto/ca-cert.pem
+      FABRIC_CA_SERVER_CA_KEYFILE: /etc/hyperledger/ca-crypto/ca-key.pem
+      FABRIC_CA_SERVER_TLS_ENABLED: "true"
+      FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
+      FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
+    ports:
+      - "127.0.0.1:13054:7054"
+    volumes:
+      - ../organizations/peerOrganizations/finance.pcbd.bd/ca/ca.finance.pcbd.bd-cert.pem:/etc/hyperledger/ca-crypto/ca-cert.pem:ro
+      - ../organizations/peerOrganizations/finance.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
+      - ../organizations/peerOrganizations/finance.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
+      - ../organizations/peerOrganizations/finance.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/finance.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
+      - ca.finance.pcbd.bd:/var/hyperledger/fabric-ca-server
+
+  ca.lged.pcbd.bd:
+    <<: *ca
+    container_name: ca.lged.pcbd.bd
+    hostname: ca.lged.pcbd.bd
+    environment:
+      FABRIC_CA_HOME: /var/hyperledger/fabric-ca-server
+      FABRIC_CA_SERVER_CA_NAME: ca.lged.pcbd.bd
+      FABRIC_CA_SERVER_CA_CERTFILE: /etc/hyperledger/ca-crypto/ca-cert.pem
+      FABRIC_CA_SERVER_CA_KEYFILE: /etc/hyperledger/ca-crypto/ca-key.pem
+      FABRIC_CA_SERVER_TLS_ENABLED: "true"
+      FABRIC_CA_SERVER_TLS_CERTFILE: /etc/hyperledger/ca-crypto/tls-cert.pem
+      FABRIC_CA_SERVER_TLS_KEYFILE: /etc/hyperledger/ca-crypto/tls-key.pem
+    ports:
+      - "127.0.0.1:14054:7054"
+    volumes:
+      - ../organizations/peerOrganizations/lged.pcbd.bd/ca/ca.lged.pcbd.bd-cert.pem:/etc/hyperledger/ca-crypto/ca-cert.pem:ro
+      - ../organizations/peerOrganizations/lged.pcbd.bd/ca/priv_sk:/etc/hyperledger/ca-crypto/ca-key.pem:ro
+      - ../organizations/peerOrganizations/lged.pcbd.bd/ca-tls/server.crt:/etc/hyperledger/ca-crypto/tls-cert.pem:ro
+      - ../organizations/peerOrganizations/lged.pcbd.bd/ca-tls/server.key:/etc/hyperledger/ca-crypto/tls-key.pem:ro
+      - ../organizations/peerOrganizations/lged.pcbd.bd/ca-server/fabric-ca-server-config.yaml:/var/hyperledger/fabric-ca-server/fabric-ca-server-config.yaml:ro
+      - ca.lged.pcbd.bd:/var/hyperledger/fabric-ca-server
+
+networks:
+  pcbd:
+    external: true
+    name: pcbd
+
+volumes:
+  ca.bppa.pcbd.bd:
+  ca.bcc.pcbd.bd:
+  ca.cag.pcbd.bd:
+  ca.acc.pcbd.bd:
+  ca.civil.pcbd.bd:
+  ca.bb.pcbd.bd:
+  ca.finance.pcbd.bd:
+  ca.lged.pcbd.bd:

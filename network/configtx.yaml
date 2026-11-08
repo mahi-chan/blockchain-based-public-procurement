@@ -1,0 +1,440 @@
+# Channel configuration for ProcureChain-BD (report 5.4, 6). Paths are relative to this file's directory
+# (FABRIC_CFG_PATH=network/ when running configtxgen). cryptogen output must exist first (scripts/crypto.sh).
+---
+Organizations:
+  - &BPPAOrderer
+    Name: BPPAOrderer
+    ID: BPPAOrdererMSP
+    MSPDir: organizations/ordererOrganizations/ord-bppa.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('BPPAOrdererMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('BPPAOrdererMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('BPPAOrdererMSP.admin')"
+    OrdererEndpoints:
+      - orderer.ord-bppa.pcbd.bd:7050
+  - &BCCOrderer
+    Name: BCCOrderer
+    ID: BCCOrdererMSP
+    MSPDir: organizations/ordererOrganizations/ord-bcc.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('BCCOrdererMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('BCCOrdererMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('BCCOrdererMSP.admin')"
+    OrdererEndpoints:
+      - orderer.ord-bcc.pcbd.bd:7050
+  - &CAGOrderer
+    Name: CAGOrderer
+    ID: CAGOrdererMSP
+    MSPDir: organizations/ordererOrganizations/ord-cag.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('CAGOrdererMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('CAGOrdererMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('CAGOrdererMSP.admin')"
+    OrdererEndpoints:
+      - orderer.ord-cag.pcbd.bd:7050
+  - &ACCOrderer
+    Name: ACCOrderer
+    ID: ACCOrdererMSP
+    MSPDir: organizations/ordererOrganizations/ord-acc.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('ACCOrdererMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('ACCOrdererMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('ACCOrdererMSP.admin')"
+    OrdererEndpoints:
+      - orderer.ord-acc.pcbd.bd:7050
+  - &CivilOrderer
+    Name: CivilOrderer
+    ID: CivilOrdererMSP
+    MSPDir: organizations/ordererOrganizations/ord-civil.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('CivilOrdererMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('CivilOrdererMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('CivilOrdererMSP.admin')"
+    OrdererEndpoints:
+      - orderer.ord-civil.pcbd.bd:7050
+  - &BBOrderer
+    Name: BBOrderer
+    ID: BBOrdererMSP
+    MSPDir: organizations/ordererOrganizations/ord-bb.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('BBOrdererMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('BBOrdererMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('BBOrdererMSP.admin')"
+    OrdererEndpoints:
+      - orderer.ord-bb.pcbd.bd:7050
+  - &FinanceOrderer
+    Name: FinanceOrderer
+    ID: FinanceOrdererMSP
+    MSPDir: organizations/ordererOrganizations/ord-finance.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('FinanceOrdererMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('FinanceOrdererMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('FinanceOrdererMSP.admin')"
+    OrdererEndpoints:
+      - orderer.ord-finance.pcbd.bd:7050
+  - &BPPA
+    Name: BPPA
+    ID: BPPAMSP
+    MSPDir: organizations/peerOrganizations/bppa.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('BPPAMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('BPPAMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('BPPAMSP.admin')"
+      Endorsement:
+        Type: Signature
+        Rule: "OR('BPPAMSP.peer')"
+    AnchorPeers:
+      - Host: peer0.bppa.pcbd.bd
+        Port: 7051
+  - &BCC
+    Name: BCC
+    ID: BCCMSP
+    MSPDir: organizations/peerOrganizations/bcc.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('BCCMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('BCCMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('BCCMSP.admin')"
+      Endorsement:
+        Type: Signature
+        Rule: "OR('BCCMSP.peer')"
+    AnchorPeers:
+      - Host: peer0.bcc.pcbd.bd
+        Port: 7051
+  - &CAG
+    Name: CAG
+    ID: CAGMSP
+    MSPDir: organizations/peerOrganizations/cag.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('CAGMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('CAGMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('CAGMSP.admin')"
+      Endorsement:
+        Type: Signature
+        Rule: "OR('CAGMSP.peer')"
+    AnchorPeers:
+      - Host: peer0.cag.pcbd.bd
+        Port: 7051
+  - &ACC
+    Name: ACC
+    ID: ACCMSP
+    MSPDir: organizations/peerOrganizations/acc.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('ACCMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('ACCMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('ACCMSP.admin')"
+      Endorsement:
+        Type: Signature
+        Rule: "OR('ACCMSP.peer')"
+    AnchorPeers:
+      - Host: peer0.acc.pcbd.bd
+        Port: 7051
+  - &Civil
+    Name: Civil
+    ID: CivilMSP
+    MSPDir: organizations/peerOrganizations/civil.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('CivilMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('CivilMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('CivilMSP.admin')"
+      Endorsement:
+        Type: Signature
+        Rule: "OR('CivilMSP.peer')"
+    AnchorPeers:
+      - Host: peer0.civil.pcbd.bd
+        Port: 7051
+  - &BB
+    Name: BB
+    ID: BankOracleMSP
+    MSPDir: organizations/peerOrganizations/bb.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('BankOracleMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('BankOracleMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('BankOracleMSP.admin')"
+      Endorsement:
+        Type: Signature
+        Rule: "OR('BankOracleMSP.peer')"
+  - &Finance
+    Name: Finance
+    ID: FinanceMSP
+    MSPDir: organizations/peerOrganizations/finance.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('FinanceMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('FinanceMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('FinanceMSP.admin')"
+      Endorsement:
+        Type: Signature
+        Rule: "OR('FinanceMSP.peer')"
+  - &LGED
+    Name: LGED
+    ID: LGEDMSP
+    MSPDir: organizations/peerOrganizations/lged.pcbd.bd/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('LGEDMSP.member')"
+      Writers:
+        Type: Signature
+        Rule: "OR('LGEDMSP.member')"
+      Admins:
+        Type: Signature
+        Rule: "OR('LGEDMSP.admin')"
+      Endorsement:
+        Type: Signature
+        Rule: "OR('LGEDMSP.peer')"
+    AnchorPeers:
+      - Host: peer0.lged.pcbd.bd
+        Port: 7051
+
+# Capabilities: Channel V3_0 is what enables SmartBFT; Orderer/Application follow the Fabric 3.x sample config.
+Capabilities:
+  Channel: &ChannelCapabilities
+    V3_0: true
+  Orderer: &OrdererCapabilities
+    V2_0: true
+  Application: &ApplicationCapabilities
+    V2_5: true
+
+Application: &ApplicationDefaults
+  Organizations:
+  Policies:
+    Readers:
+      Type: ImplicitMeta
+      Rule: "ANY Readers"
+    Writers:
+      Type: ImplicitMeta
+      Rule: "ANY Writers"
+    # Report 5.4: "BPPA AND CAG AND ACC AND a majority of all organisations". A majority of 8 is 5. Fabric
+    # lets one signing identity satisfy only ONE principal of a policy, so the three mandatory orgs must not
+    # also sit in the OutOf pool: 3 mandatory + OutOf(2, the other 5 orgs) = 5 distinct orgs.
+    Admins:
+      Type: Signature
+      Rule: "AND('BPPAMSP.admin', 'CAGMSP.admin', 'ACCMSP.admin', OutOf(2, 'BCCMSP.admin', 'CivilMSP.admin', 'BankOracleMSP.admin', 'FinanceMSP.admin', 'LGEDMSP.admin'))"
+    # Chaincode definitions and default endorsement, same derivation over the orgs that can endorse: the
+    # civil-society peer is a read-only observer (report 5.1) and bb/finance run no peer, so the pool is
+    # BCC and LGED. 3 mandatory + OutOf(2, BCC, LGED) = 5 distinct orgs, a majority of 8 (needs BCC AND LGED).
+    # Availability trade-off (accepted): lifecycle changes need all five non-observer peer orgs online. Normal
+    # transactions are governed by the chaincode definition's own --signature-policy (BPPA AND BCC), which Phase 3
+    # deploy must pass explicitly; this channel default only applies to chaincodes deployed without one. The
+    # report's production design runs 2 peers per org, so one peer down does not block an org.
+    LifecycleEndorsement:
+      Type: Signature
+      Rule: "AND('BPPAMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', OutOf(2, 'BCCMSP.peer', 'LGEDMSP.peer'))"
+    Endorsement:
+      Type: Signature
+      Rule: "AND('BPPAMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', OutOf(2, 'BCCMSP.peer', 'LGEDMSP.peer'))"
+  Capabilities:
+    <<: *ApplicationCapabilities
+
+Orderer: &OrdererDefaults
+  OrdererType: BFT
+  BatchTimeout: 1s
+  BatchSize:
+    MaxMessageCount: 50
+    AbsoluteMaxBytes: 99 MB
+    PreferredMaxBytes: 512 KB
+  Organizations:
+  Policies:
+    Readers:
+      Type: ImplicitMeta
+      Rule: "ANY Readers"
+    Writers:
+      Type: ImplicitMeta
+      Rule: "ANY Writers"
+    # Consenter-set changes need at least 5 of the 7 orderer organisations
+    Admins:
+      Type: Signature
+      Rule: "OutOf(5, 'BPPAOrdererMSP.admin', 'BCCOrdererMSP.admin', 'CAGOrdererMSP.admin', 'ACCOrdererMSP.admin', 'CivilOrdererMSP.admin', 'BBOrdererMSP.admin', 'FinanceOrdererMSP.admin')"
+    BlockValidation:
+      Type: ImplicitOrderer
+      Rule: SMARTBFT
+  Capabilities:
+    <<: *OrdererCapabilities
+  SmartBFT:
+    RequestBatchMaxCount: 100
+    RequestBatchMaxInterval: 50ms
+    RequestForwardTimeout: 2s
+    RequestComplainTimeout: 20s
+    RequestAutoRemoveTimeout: 3m0s
+    ViewChangeResendInterval: 5s
+    ViewChangeTimeout: 20s
+    LeaderHeartbeatTimeout: 1m0s
+    CollectTimeout: 1s
+    RequestBatchMaxBytes: 10485760
+    IncomingMessageBufferSize: 200
+    RequestPoolSize: 100000
+    LeaderHeartbeatCount: 10
+  # Identity = orderer signing cert; both TLS certs are the orderer's server cert (as in the Fabric sample).
+  ConsenterMapping:
+    - ID: 1
+      Host: orderer.ord-bppa.pcbd.bd
+      Port: 7050
+      MSPID: BPPAOrdererMSP
+      Identity: organizations/ordererOrganizations/ord-bppa.pcbd.bd/orderers/orderer.ord-bppa.pcbd.bd/msp/signcerts/orderer.ord-bppa.pcbd.bd-cert.pem
+      ClientTLSCert: organizations/ordererOrganizations/ord-bppa.pcbd.bd/orderers/orderer.ord-bppa.pcbd.bd/tls/server.crt
+      ServerTLSCert: organizations/ordererOrganizations/ord-bppa.pcbd.bd/orderers/orderer.ord-bppa.pcbd.bd/tls/server.crt
+    - ID: 2
+      Host: orderer.ord-bcc.pcbd.bd
+      Port: 7050
+      MSPID: BCCOrdererMSP
+      Identity: organizations/ordererOrganizations/ord-bcc.pcbd.bd/orderers/orderer.ord-bcc.pcbd.bd/msp/signcerts/orderer.ord-bcc.pcbd.bd-cert.pem
+      ClientTLSCert: organizations/ordererOrganizations/ord-bcc.pcbd.bd/orderers/orderer.ord-bcc.pcbd.bd/tls/server.crt
+      ServerTLSCert: organizations/ordererOrganizations/ord-bcc.pcbd.bd/orderers/orderer.ord-bcc.pcbd.bd/tls/server.crt
+    - ID: 3
+      Host: orderer.ord-cag.pcbd.bd
+      Port: 7050
+      MSPID: CAGOrdererMSP
+      Identity: organizations/ordererOrganizations/ord-cag.pcbd.bd/orderers/orderer.ord-cag.pcbd.bd/msp/signcerts/orderer.ord-cag.pcbd.bd-cert.pem
+      ClientTLSCert: organizations/ordererOrganizations/ord-cag.pcbd.bd/orderers/orderer.ord-cag.pcbd.bd/tls/server.crt
+      ServerTLSCert: organizations/ordererOrganizations/ord-cag.pcbd.bd/orderers/orderer.ord-cag.pcbd.bd/tls/server.crt
+    - ID: 4
+      Host: orderer.ord-acc.pcbd.bd
+      Port: 7050
+      MSPID: ACCOrdererMSP
+      Identity: organizations/ordererOrganizations/ord-acc.pcbd.bd/orderers/orderer.ord-acc.pcbd.bd/msp/signcerts/orderer.ord-acc.pcbd.bd-cert.pem
+      ClientTLSCert: organizations/ordererOrganizations/ord-acc.pcbd.bd/orderers/orderer.ord-acc.pcbd.bd/tls/server.crt
+      ServerTLSCert: organizations/ordererOrganizations/ord-acc.pcbd.bd/orderers/orderer.ord-acc.pcbd.bd/tls/server.crt
+    - ID: 5
+      Host: orderer.ord-civil.pcbd.bd
+      Port: 7050
+      MSPID: CivilOrdererMSP
+      Identity: organizations/ordererOrganizations/ord-civil.pcbd.bd/orderers/orderer.ord-civil.pcbd.bd/msp/signcerts/orderer.ord-civil.pcbd.bd-cert.pem
+      ClientTLSCert: organizations/ordererOrganizations/ord-civil.pcbd.bd/orderers/orderer.ord-civil.pcbd.bd/tls/server.crt
+      ServerTLSCert: organizations/ordererOrganizations/ord-civil.pcbd.bd/orderers/orderer.ord-civil.pcbd.bd/tls/server.crt
+    - ID: 6
+      Host: orderer.ord-bb.pcbd.bd
+      Port: 7050
+      MSPID: BBOrdererMSP
+      Identity: organizations/ordererOrganizations/ord-bb.pcbd.bd/orderers/orderer.ord-bb.pcbd.bd/msp/signcerts/orderer.ord-bb.pcbd.bd-cert.pem
+      ClientTLSCert: organizations/ordererOrganizations/ord-bb.pcbd.bd/orderers/orderer.ord-bb.pcbd.bd/tls/server.crt
+      ServerTLSCert: organizations/ordererOrganizations/ord-bb.pcbd.bd/orderers/orderer.ord-bb.pcbd.bd/tls/server.crt
+    - ID: 7
+      Host: orderer.ord-finance.pcbd.bd
+      Port: 7050
+      MSPID: FinanceOrdererMSP
+      Identity: organizations/ordererOrganizations/ord-finance.pcbd.bd/orderers/orderer.ord-finance.pcbd.bd/msp/signcerts/orderer.ord-finance.pcbd.bd-cert.pem
+      ClientTLSCert: organizations/ordererOrganizations/ord-finance.pcbd.bd/orderers/orderer.ord-finance.pcbd.bd/tls/server.crt
+      ServerTLSCert: organizations/ordererOrganizations/ord-finance.pcbd.bd/orderers/orderer.ord-finance.pcbd.bd/tls/server.crt
+
+Channel: &ChannelDefaults
+  Policies:
+    Readers:
+      Type: ImplicitMeta
+      Rule: "ANY Readers"
+    Writers:
+      Type: ImplicitMeta
+      Rule: "ANY Writers"
+    Admins:
+      Type: ImplicitMeta
+      Rule: "MAJORITY Admins"
+  Capabilities:
+    <<: *ChannelCapabilities
+
+Profiles:
+  ProcurementChannel:
+    <<: *ChannelDefaults
+    Orderer:
+      <<: *OrdererDefaults
+      OrdererType: BFT
+      Organizations:
+        - *BPPAOrderer
+        - *BCCOrderer
+        - *CAGOrderer
+        - *ACCOrderer
+        - *CivilOrderer
+        - *BBOrderer
+        - *FinanceOrderer
+    Application:
+      <<: *ApplicationDefaults
+      Organizations:
+        - *BPPA
+        - *BCC
+        - *CAG
+        - *ACC
+        - *Civil
+        - *BB
+        - *Finance
+        - *LGED
