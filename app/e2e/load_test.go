@@ -22,7 +22,7 @@ const (
 	loadWorkers = 8
 
 	maxCommitP95  = 15 * time.Second
-	minThroughput = 2.0 // committed transactions per second
+	minThroughput = 2.0e6 // committed transactions per second
 	maxQueryP95   = 5 * time.Second
 	loadTxTimeout = 60 * time.Second
 )
@@ -129,6 +129,14 @@ func loadCheck(t *testing.T, root string) {
 		t.Errorf("cannot create %s: %v", dir, err)
 	} else if err := os.WriteFile(filepath.Join(dir, "ci-load.txt"), []byte(report), 0o600); err != nil {
 		t.Errorf("cannot write ci-load.txt: %v", err)
+	}
+
+	// go test hides the output of passing tests, so also put the line on the Actions job summary page
+	if path := os.Getenv("GITHUB_STEP_SUMMARY"); path != "" {
+		if f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600); err == nil { // #nosec G304 -- path set by the Actions runner
+			_, _ = fmt.Fprintf(f, "### e2e load check\n\n`%s`\n", summary)
+			_ = f.Close()
+		}
 	}
 
 	if tx.failed > 0 || q.failed > 0 {
