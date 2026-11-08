@@ -224,7 +224,7 @@ func loadClientAuth(caFile, allow string) (*clientAuth, error) {
 	if len(ids) == 0 {
 		return nil, usageError("--allow-client is required (comma separated CN or SAN of the allowed callers)")
 	}
-	pemData, err := os.ReadFile(caFile)
+	pemData, err := os.ReadFile(caFile) // #nosec G304 -- operator-supplied --client-ca file (deployment config)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read --client-ca: %w", err)
 	}

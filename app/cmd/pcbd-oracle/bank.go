@@ -61,7 +61,7 @@ func performanceKey(tender string) string       { return "P|" + tender }
 // refused across restarts.
 func newBank(l ledger, key *ecdsa.PrivateKey, logPath, attDir string, perfEndorsers []string, now func() time.Time) (*bank, error) {
 	b := &bank{l: l, key: key, logPath: logPath, attDir: attDir, perfEndorsers: perfEndorsers, now: now, issued: map[string]bool{}}
-	f, err := os.Open(logPath)
+	f, err := os.Open(logPath) // #nosec G304 -- attestation log inside the oracle's own 0700 state dir
 	if errors.Is(err, fs.ErrNotExist) {
 		return b, nil
 	}

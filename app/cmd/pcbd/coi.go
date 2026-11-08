@@ -72,7 +72,7 @@ func conflicts(members []string, rel []Relation, bidders []string) []Conflict {
 }
 
 func readStrictJSON(path string, v any) error {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- operator-supplied --relations/--committee data file; decoded strictly
 	if err != nil {
 		return err
 	}
