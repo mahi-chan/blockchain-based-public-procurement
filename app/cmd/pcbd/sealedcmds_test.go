@@ -708,11 +708,18 @@ func TestKeygenPrintsPublicKeyHashAndPerHolderFiles(t *testing.T) {
 			t.Errorf("no share file for %s: %v", hd, err)
 		}
 	}
-	pj, _ := os.ReadFile(filepath.Join(out, "public.json"))
-	sum := sha256.Sum256(pj)
-	code, so, _ := h.run("opening", "keygen", "--tender", "T1", "--holders", holderList, "--out", filepath.Join(t.TempDir(), "o"))
-	if code != 0 || !strings.Contains(so, "public.json sha256=") || len(sum) != 32 {
+	out2 := filepath.Join(t.TempDir(), "o")
+	code, so, _ := h.run("opening", "keygen", "--tender", "T1", "--holders", holderList, "--out", out2)
+	if code != 0 {
 		t.Fatalf("%d %s", code, so)
+	}
+	pj, err := os.ReadFile(filepath.Join(out2, "public.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(pj)
+	if want := "public.json sha256=" + hex.EncodeToString(sum[:]); !strings.Contains(so, want) {
+		t.Fatalf("keygen output lacks %q:\n%s", want, so)
 	}
 }
 

@@ -286,7 +286,7 @@ func (c *cli) trustedKey(l ledger, tender, docCID, pubFile string) (opening.Publ
 }
 
 func readPublicKey(path string) (opening.PublicKey, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 -- operator-supplied --pub file; content is verified against the on-chain key hash
 	if err != nil {
 		return opening.PublicKey{}, err
 	}
@@ -533,7 +533,7 @@ func (c *cli) openingReveal(args []string) error {
 	}
 	var parts []opening.Partial
 	for _, f := range files {
-		raw, err := os.ReadFile(f)
+		raw, err := os.ReadFile(f) // #nosec G304 -- operator-supplied --partials file; parsed and checked by opening.ParsePartial/Combine
 		if err != nil {
 			return err
 		}

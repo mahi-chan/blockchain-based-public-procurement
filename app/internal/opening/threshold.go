@@ -26,10 +26,12 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"regexp"
 	"strings"
@@ -87,8 +89,11 @@ func randomScalar() (*edwards25519.Scalar, error) {
 
 // smallScalar returns the scalar for a small non-negative integer.
 func smallScalar(v int) *edwards25519.Scalar {
+	if v < 0 || v > math.MaxUint16 {
+		panic(fmt.Sprintf("opening: small scalar %d out of range", v))
+	}
 	var b [32]byte
-	b[0], b[1] = byte(v), byte(v>>8)
+	binary.LittleEndian.PutUint16(b[:2], uint16(v))
 	s, err := edwards25519.NewScalar().SetCanonicalBytes(b[:])
 	if err != nil { // unreachable: v is far below the group order
 		panic(err)
