@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"pcbd/internal/fabric"
 	"pcbd/internal/jws"
 	"pcbd/internal/sealed"
 )
@@ -46,6 +48,42 @@ type ibas struct {
 	paid   atomic.Int64
 	mu     sync.Mutex
 	handed map[string]bool // milestones already paid or seen as paid by this process
+
+	cursorDir string // state dir holding the last fully processed block; "" = not persisted
+	saved     uint64
+}
+
+const cursorFile = "ibas-last-block"
+
+// loadCursor returns the block to resume from (last fully processed + 1), or 0 if none is saved.
+func loadCursor(dir string) uint64 {
+	data, err := sealed.ReadPrivateFile(filepath.Join(dir, cursorFile))
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n + 1
+}
+
+// saveCursor records that every event before block is done. Replays after a crash are harmless.
+func (i *ibas) saveCursor(block uint64) {
+	if i.cursorDir == "" || block == 0 || (i.saved != 0 && block-1 <= i.saved) {
+		return
+	}
+	if err := sealed.WritePrivateFile(i.cursorDir, cursorFile, []byte(strconv.FormatUint(block-1, 10)), true); err != nil {
+		i.out("ibas: cannot save the block cursor: %v", err)
+		return
+	}
+	i.saved = block - 1
+}
+
+// notApproved reports whether a submit failed because the chaincode saw the milestone not APPROVED,
+// read from the gateway's error details.
+func notApproved(err error) bool {
+	return strings.Contains(fabric.ErrorMessage(err), statusApproved+" required")
 }
 
 func newIbas(l ledger, src eventSource, key *ecdsa.PrivateKey, attDir, dlDir string, delay time.Duration, start uint64, out func(string, ...any)) *ibas {
@@ -100,6 +138,7 @@ func (i *ibas) consume(ctx context.Context, ch <-chan event, next *uint64) {
 			if ev.Block > *next {
 				*next = ev.Block
 			}
+			i.saveCursor(ev.Block) // all events of earlier blocks are done
 			if err := i.handle(ctx, ev); err != nil {
 				var ef *eventFailure
 				if !errors.As(err, &ef) {
@@ -239,7 +278,7 @@ func (i *ibas) handle(ctx context.Context, ev event) error {
 			}
 		}
 		if _, err := i.l.SubmitContext(ctx, "RecordPayment", p.TenderID, n, ref); err != nil {
-			if strings.Contains(err.Error(), statusApproved+" required") {
+			if notApproved(err) {
 				i.out("ibas: skip %s milestone %s (no longer %s)", p.TenderID, n, statusApproved)
 				i.markHandled(key)
 				return nil
@@ -312,6 +351,8 @@ func runIbas(ctx context.Context, args []string, d deps) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
+	startGiven := false
+	fs.Visit(func(f *flag.Flag) { startGiven = startGiven || f.Name == "start-block" })
 	if *delay < 0 {
 		return usageError("--delay must not be negative")
 	}
@@ -334,12 +375,17 @@ func runIbas(ctx context.Context, args []string, d deps) error {
 	}
 	defer l.Close()
 	var logMu sync.Mutex
-	o := newIbas(l, src, key, filepath.Join(c.stateDir, "attestations"), filepath.Join(c.stateDir, "dead-letter"), *delay, *start, func(format string, a ...any) {
+	startBlock := *start
+	if !startGiven {
+		startBlock = loadCursor(c.stateDir) // default: resume after the last processed block
+	}
+	o := newIbas(l, src, key, filepath.Join(c.stateDir, "attestations"), filepath.Join(c.stateDir, "dead-letter"), *delay, startBlock, func(format string, a ...any) {
 		logMu.Lock()
 		defer logMu.Unlock()
 		fmt.Fprintf(d.stdout, format+"\n", a...)
 	})
 	o.now = d.now
+	o.cursorDir = c.stateDir
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})

@@ -33,11 +33,12 @@ type fakeLedger struct {
 	failOnce    map[string]error               // returned once, then cleared
 	onSubmitErr func(fn string, args []string) // called when a submit returns an error (models an ambiguous failure)
 	closed      bool
+	bids        map[string]string // "tender|bidder" -> Bid JSON, written by RecordBidSecurity
 }
 
 func newFake() *fakeLedger {
 	return &fakeLedger{results: map[string]string{"?GetBid": `{"securityRef":""}`, "?GetTender": `{"performanceSecurityRef":""}`},
-		errs: map[string]error{}, failOnce: map[string]error{}}
+		errs: map[string]error{}, failOnce: map[string]error{}, bids: map[string]string{}}
 }
 
 func (f *fakeLedger) rec(orgs []string, fn string, args []string) ([]byte, error) {
@@ -56,6 +57,12 @@ func (f *fakeLedger) rec(orgs []string, fn string, args []string) ([]byte, error
 			f.onSubmitErr(fn, args)
 		}
 		return nil, e
+	}
+	if fn == "RecordBidSecurity" { // the chaincode marks the bid verified
+		f.bids[args[0]+"|"+args[1]] = fmt.Sprintf(`{"securityVerified":true,"securityRef":%q}`, args[2])
+	}
+	if b, ok := f.bids[strings.Join(args, "|")]; ok && fn == "?GetBid" {
+		return []byte(b), nil
 	}
 	return []byte(f.results[fn]), nil
 }
@@ -366,7 +373,7 @@ func TestJWSFileIsStoredPrivatelyAndVerifies(t *testing.T) {
 
 func TestLedgerAlreadyHoldsAttestationIs409WithExistingRef(t *testing.T) {
 	f := newFake()
-	f.results["?GetBid"] = `{"securityRef":"BG-9.abc"}`
+	f.results["?GetBid"] = `{"securityVerified":true,"securityRef":"BG-9.abc"}`
 	_, srv, _ := testBank(t, f)
 	code, out := post(t, srv.URL+"/guarantees", g1)
 	if code != http.StatusConflict || out["existing"] != "BG-9.abc" {
@@ -401,7 +408,7 @@ func TestAmbiguousSubmitThatCommittedCountsAsSuccess(t *testing.T) {
 	f := newFake()
 	f.failOnce["RecordBidSecurity"] = errors.New("commit status timeout")
 	f.onSubmitErr = func(fn string, args []string) { // the transaction did commit
-		f.results["?GetBid"] = fmt.Sprintf(`{"securityRef":%q}`, args[2])
+		f.results["?GetBid"] = fmt.Sprintf(`{"securityVerified":true,"securityRef":%q}`, args[2])
 	}
 	b, srv, _ := testBank(t, f)
 	code, out := post(t, srv.URL+"/guarantees", g1)
@@ -495,5 +502,25 @@ func TestAmbiguousFailureNeverReusesSerial(t *testing.T) {
 	code, out := post(t, srv.URL+"/guarantees", g1)
 	if code != 200 || out["ref"] != "BG-2" {
 		t.Fatalf("next issue: %d %v (serial reused or 500)", code, out)
+	}
+}
+
+// After AmendTender (or withdraw/resubmit) the bid keeps its old securityRef but securityVerified is
+// false: the bank must issue a new guarantee, also when its own log already holds the (tender, bidder).
+func TestReissuesWhenBidSecurityNoLongerVerified(t *testing.T) {
+	f := newFake()
+	_, srv, _ := testBank(t, f)
+	if code, _ := post(t, srv.URL+"/guarantees", g1); code != 200 {
+		t.Fatal(code)
+	}
+	f.mu.Lock()
+	f.bids["DEMO-A|B001"] = `{"securityVerified":false,"securityRef":"BG-1.old","securityAmount":10000}`
+	f.mu.Unlock()
+	code, out := post(t, srv.URL+"/guarantees", g1)
+	if code != 200 || out["ref"] != "BG-2" {
+		t.Fatalf("re-issue: %d %v", code, out)
+	}
+	if code, _ := post(t, srv.URL+"/guarantees", g1); code != http.StatusConflict {
+		t.Fatalf("verified again: %d", code)
 	}
 }

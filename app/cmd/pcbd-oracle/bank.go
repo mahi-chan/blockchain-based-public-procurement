@@ -121,7 +121,9 @@ func (b *bank) guarantee(w http.ResponseWriter, r *http.Request) {
 	}
 	b.issue(w, r, "guarantee", "BG", guaranteeKey(req.TenderID, req.BidderID), jws.Attestation{
 		TenderID: req.TenderID, BidderID: req.BidderID, Amount: req.Amount, ValidUntil: req.ValidUntil,
-	}, func() (string, error) { return b.ledgerRef("GetBid", "securityRef", req.TenderID, req.BidderID) },
+	}, func() (string, error) {
+		return b.ledgerRef("GetBid", "securityRef", "securityVerified", req.TenderID, req.BidderID)
+	},
 		func(ctx context.Context, chainRef string) error {
 			_, err := b.l.SubmitContext(ctx, "RecordBidSecurity", req.TenderID, req.BidderID, chainRef,
 				strconv.FormatInt(req.Amount, 10), strconv.FormatInt(req.ValidUntil, 10))
@@ -146,7 +148,7 @@ func (b *bank) performance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.issue(w, r, "performance", "PS", performanceKey(req.TenderID), jws.Attestation{TenderID: req.TenderID, Amount: req.Amount},
-		func() (string, error) { return b.ledgerRef("GetTender", "performanceSecurityRef", req.TenderID) },
+		func() (string, error) { return b.ledgerRef("GetTender", "performanceSecurityRef", "", req.TenderID) },
 		func(ctx context.Context, chainRef string) error {
 			args := []string{req.TenderID, chainRef, strconv.FormatInt(req.Amount, 10)}
 			var err error
@@ -159,8 +161,10 @@ func (b *bank) performance(w http.ResponseWriter, r *http.Request) {
 		})
 }
 
-// ledgerRef reads one string field of a query result; "" means nothing recorded yet.
-func (b *bank) ledgerRef(fn, field string, args ...string) (string, error) {
+// ledgerRef reads one string field of a query result; "" means nothing recorded yet. With a gate
+// field the reference only counts while that boolean field is true (a bid's securityRef survives
+// AmendTender, which resets securityVerified).
+func (b *bank) ledgerRef(fn, field, gate string, args ...string) (string, error) {
 	res, err := b.l.Evaluate(fn, args...)
 	if err != nil {
 		return "", err
@@ -168,6 +172,9 @@ func (b *bank) ledgerRef(fn, field string, args ...string) (string, error) {
 	var m map[string]any
 	if err := json.Unmarshal(res, &m); err != nil {
 		return "", fmt.Errorf("unexpected %s response: %w", fn, err)
+	}
+	if ok, _ := m[gate].(bool); gate != "" && !ok {
+		return "", nil
 	}
 	ref, _ := m[field].(string)
 	return ref, nil
@@ -182,7 +189,9 @@ func (b *bank) issue(w http.ResponseWriter, r *http.Request, kind, prefix, key s
 	recorded func() (string, error), submit func(ctx context.Context, chainRef string) error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.issued[key] {
+	// A guarantee is "already recorded" only while the ledger bid is securityVerified, so the issued
+	// log must not block a re-issue after AmendTender or withdraw/resubmit.
+	if kind != "guarantee" && b.issued[key] {
 		writeErr(w, http.StatusConflict, "an attestation for this "+kind+" was already issued")
 		return
 	}
