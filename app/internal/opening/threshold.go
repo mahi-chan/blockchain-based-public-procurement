@@ -13,7 +13,8 @@
 //     (Pedersen) removes that; here the dealer must discard x (Generate never
 //     returns it), run on a machine of a neutral organisation (not the procuring
 //     entity) and shred its copies of the shares after hand-out.
-//   - No organisation may hold t or more shares (checkComposition).
+//   - No organisation may hold t-1 or more shares (checkComposition): the procuring
+//     entity plus one ally must still be short of the threshold.
 //   - Partials carry no proof of correct decryption. A malicious holder can
 //     submit a wrong D_i; Combine then yields a wrong S and the AES-GCM tag of the
 //     package rejects it, so garbage plaintext is never returned, but the faulty
@@ -190,16 +191,17 @@ func orgOf(holder string) string {
 }
 
 // checkComposition refuses a holder set in which one organisation alone holds
-// t or more shares: that organisation could open every bid without anyone else
-// (report section 4.4 requires that the procuring entity cannot).
+// t-1 or more shares: that organisation plus any single ally could open every
+// bid without the rest (report section 4.4 requires that the procuring entity
+// cannot). It follows that t must be at least 3.
 func checkComposition(holders []string, t int) error {
 	per := map[string]int{}
 	for _, h := range holders {
 		per[orgOf(h)]++
 	}
 	for org, n := range per {
-		if n >= t {
-			return fmt.Errorf("organisation %q holds %d of the shares, enough to open bids alone with threshold %d; raise the threshold above %d or spread the holders", org, n, t, n)
+		if n >= t-1 {
+			return fmt.Errorf("organisation %q holds %d of the shares; with threshold %d no organisation may hold %d or more (it and one ally could open bids); spread the holders or raise the threshold", org, n, t, t-1)
 		}
 	}
 	return nil
@@ -286,39 +288,125 @@ func PartialDecrypt(s Share, k []byte) (Partial, error) {
 	return Partial{TenderID: s.TenderID, Holder: s.Holder, Index: s.Index, D: hex.EncodeToString(d.Bytes())}, nil
 }
 
-// Combine interpolates S = x*K from at least pub.Threshold partials of distinct
-// holders. It refuses too few partials, a repeated index or holder, a holder that
-// does not own the claimed index, and partials of another tender.
-func Combine(pub PublicKey, k []byte, parts []Partial) ([]byte, error) {
+// checkPartials applies the structural rules shared by Combine and CombineVerified.
+func checkPartials(pub PublicKey, k []byte, parts []Partial) error {
 	if err := checkPublicKey(pub); err != nil {
-		return nil, err
+		return err
 	}
 	if _, err := ParsePoint(k); err != nil {
-		return nil, fmt.Errorf("package point K: %w", err)
+		return fmt.Errorf("package point K: %w", err)
 	}
 	idx := map[int]bool{}
 	hold := map[string]bool{}
 	for _, p := range parts {
 		switch {
 		case ValidateHolder(p.Holder) != nil:
-			return nil, ValidateHolder(p.Holder)
+			return ValidateHolder(p.Holder)
 		case p.TenderID != pub.TenderID:
-			return nil, fmt.Errorf("partial of holder %q is for tender %q, not %q", p.Holder, p.TenderID, pub.TenderID)
+			return fmt.Errorf("partial of holder %q is for tender %q, not %q", p.Holder, p.TenderID, pub.TenderID)
 		case p.Index < 0 || p.Index >= pub.N:
-			return nil, fmt.Errorf("partial index %d out of range 0..%d", p.Index, pub.N-1)
+			return fmt.Errorf("partial index %d out of range 0..%d", p.Index, pub.N-1)
 		case idx[p.Index]:
-			return nil, fmt.Errorf("duplicate partial index %d: two partials from the same share count once", p.Index)
+			return fmt.Errorf("duplicate partial index %d: two partials from the same share count once", p.Index)
 		case hold[p.Holder]:
-			return nil, fmt.Errorf("duplicate holder %q", p.Holder)
+			return fmt.Errorf("duplicate holder %q", p.Holder)
 		case pub.Holders[p.Index] != p.Holder:
-			return nil, fmt.Errorf("index %d belongs to holder %q, not %q", p.Index, pub.Holders[p.Index], p.Holder)
+			return fmt.Errorf("index %d belongs to holder %q, not %q", p.Index, pub.Holders[p.Index], p.Holder)
 		}
 		idx[p.Index], hold[p.Holder] = true, true
 	}
 	if len(parts) < pub.Threshold {
-		return nil, fmt.Errorf("need %d distinct partials, got %d", pub.Threshold, len(parts))
+		return fmt.Errorf("need %d distinct partials, got %d", pub.Threshold, len(parts))
 	}
-	use := parts[:pub.Threshold]
+	return nil
+}
+
+// Combine interpolates S = x*K from the first pub.Threshold partials of distinct
+// holders. It refuses too few partials, a repeated index or holder, a holder that
+// does not own the claimed index, and partials of another tender. It cannot tell
+// whether S is right; see CombineVerified.
+func Combine(pub PublicKey, k []byte, parts []Partial) ([]byte, error) {
+	if err := checkPartials(pub, k, parts); err != nil {
+		return nil, err
+	}
+	return interpolate(parts[:pub.Threshold])
+}
+
+// maxSubsets bounds the t-subsets CombineVerified tries (at most 64 holders, so
+// C(n,t) could otherwise explode).
+const maxSubsets = 1000
+
+// CombineVerified is Combine for callers that can test S (opens reports whether
+// S decrypts the package). With more than t partials it tries t-subsets until
+// opens accepts one and returns the holders whose partials are wrong (a partial
+// outside the working subset that does not fit it); correct surplus partials are
+// not reported. With exactly t partials a failure cannot be attributed.
+func CombineVerified(pub PublicKey, k []byte, parts []Partial, opens func(s []byte) bool) (s []byte, bad []string, err error) {
+	if err := checkPartials(pub, k, parts); err != nil {
+		return nil, nil, err
+	}
+	t := pub.Threshold
+	try := func(use []Partial) ([]byte, error) {
+		s, err := interpolate(use)
+		if err != nil {
+			return nil, err
+		}
+		if !opens(s) {
+			return nil, nil
+		}
+		return s, nil
+	}
+	pick := make([]int, t)
+	for i := range pick {
+		pick[i] = i
+	}
+	n := len(parts)
+	for tries := 0; tries < maxSubsets; tries++ {
+		use := make([]Partial, t)
+		in := map[int]bool{}
+		for i, j := range pick {
+			use[i], in[j] = parts[j], true
+		}
+		s, err := try(use)
+		if err != nil {
+			return nil, nil, err
+		}
+		if s != nil {
+			for j, p := range parts {
+				if in[j] {
+					continue
+				}
+				// p is right iff swapping it for one member of a working subset still opens
+				swapped := append([]Partial{p}, use[1:]...)
+				if ok, err := try(swapped); err != nil {
+					return nil, nil, err
+				} else if ok == nil {
+					bad = append(bad, p.Holder)
+				}
+			}
+			return s, bad, nil
+		}
+		// next combination in lexicographic order
+		i := t - 1
+		for i >= 0 && pick[i] == n-t+i {
+			i--
+		}
+		if i < 0 {
+			break
+		}
+		pick[i]++
+		for j := i + 1; j < t; j++ {
+			pick[j] = pick[j-1] + 1
+		}
+	}
+	if n == t {
+		return nil, nil, errors.New("the partials do not open the package: at least one is wrong (with exactly the threshold number of partials it cannot be told which)")
+	}
+	return nil, nil, fmt.Errorf("no %d of the %d partials open the package: too many wrong partials (or more than %d combinations)", t, n, maxSubsets)
+}
+
+// interpolate is Lagrange interpolation at 0 in the exponent over the given partials.
+func interpolate(use []Partial) ([]byte, error) {
 	sum := edwards25519.NewIdentityPoint()
 	for j, pj := range use {
 		d, err := parsePoint(pj.D)

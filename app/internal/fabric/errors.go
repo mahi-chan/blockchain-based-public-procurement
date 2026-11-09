@@ -19,6 +19,15 @@ type CommitFailure struct {
 	Code peer.TxValidationCode
 }
 
+// validationHint explains the validation codes a client can plausibly meet.
+var validationHint = map[peer.TxValidationCode]string{
+	peer.TxValidationCode_ENDORSEMENT_POLICY_FAILURE: "the endorsements collected do not satisfy the endorsement policy for the keys written; check which organisations endorsed",
+	peer.TxValidationCode_MVCC_READ_CONFLICT:         "another transaction changed a key this one read before it committed; nothing was written, safe to retry",
+	peer.TxValidationCode_PHANTOM_READ_CONFLICT:      "another transaction changed a range this one queried before it committed; nothing was written, safe to retry",
+	peer.TxValidationCode_DUPLICATE_TXID:             "this transaction ID was already committed; check the ledger before resubmitting",
+	peer.TxValidationCode_EXPIRED_CHAINCODE:          "the chaincode version changed between endorsement and commit; retry",
+}
+
 func (e *CommitFailure) Error() string {
 	return fmt.Sprintf("transaction %s was committed with status %s", e.TxID, e.Code)
 }
@@ -34,8 +43,8 @@ func ErrorMessage(err error) string {
 	var cf *CommitFailure
 	if errors.As(err, &cf) {
 		msg := cf.Error()
-		if cf.Code == peer.TxValidationCode_ENDORSEMENT_POLICY_FAILURE {
-			msg += " (the endorsements collected do not satisfy the endorsement policy for the keys written; check which organisations endorsed)"
+		if h := validationHint[cf.Code]; h != "" {
+			msg += " (" + h + ")"
 		}
 		return msg
 	}

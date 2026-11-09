@@ -46,7 +46,7 @@ func (f *fakeStore) Cat(cid string) ([]byte, error) {
 	return b, nil
 }
 
-const holderList = "lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag"
+const holderList = defaultHolders
 
 // keygen runs `opening keygen` for tender and returns the output directory.
 func keygen(t *testing.T, h *harness, tender string) string {
@@ -157,10 +157,10 @@ func TestKeygenRejectsBadArguments(t *testing.T) {
 	h := newSealedHarness(t)
 	out := filepath.Join(t.TempDir(), "o")
 	cases := [][]string{
-		{"--tender", "T1"},
 		{"--holders", holderList},
-		{"--tender", "T1", "--holders", "lged/toc1,lged/toc2", "--threshold", "3"},
-		{"--tender", "T1", "--holders", holderList, "--threshold", "3"}, // 3 LGED holders could open alone
+		{"--tender", "T1", "--holders", "lged/toc1,bppa/toc-bppa", "--threshold", "3"},
+		{"--tender", "T1", "--holders", "lged/toc1,lged/toc2,bppa/toc-bppa,cag/toc-cag,acc/toc-acc"}, // PE + one ally would reach 3
+		{"--tender", "T1", "--holders", holderList, "--threshold", "2"},
 		{"--tender", "T1", "--holders", "lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa", "--threshold", "3"},
 		{"--tender", "T1", "--holders", "lged/toc1,lged/toc2,lged/toc3", "--threshold", "1"},
 		{"--tender", "T1", "--holders", "../etc/passwd,lged/toc2,lged/toc3"},
@@ -451,7 +451,7 @@ func TestOpeningPartialRefusedBeforeOpened(t *testing.T) {
 
 func TestOpeningRevealRefusedBeforeOpenedAndNothingSubmitted(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
+	partials := f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag")
 	setStatus(f.h, "CLOSED") // the guard is checked at combine time too
 	code, _, se := f.reveal("--partials", partials)
 	if code != 1 || !strings.Contains(se, "tender T1 is CLOSED, opening needs OPENED") {
@@ -473,7 +473,7 @@ func TestOpeningPartialAllowedAfterOpenedStatuses(t *testing.T) {
 
 func TestOpeningRevealThreeHoldersRevealsOnChain(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
+	partials := f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag")
 	f.h.ledger.results["RevealBid"] = "REVEALED\n"
 	code, out, se := f.reveal("--partials", partials)
 	if code != 0 {
@@ -494,9 +494,9 @@ func TestOpeningRevealThreeHoldersRevealsOnChain(t *testing.T) {
 	}
 }
 
-func TestOpeningRevealAnyFourOfFive(t *testing.T) {
+func TestOpeningRevealThreeOverseers(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc3", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
+	partials := f.partials(t, "acc/toc-acc", "bcc/toc-bcc", "cag/toc-cag")
 	f.h.ledger.results["RevealBid"] = "REVEALED"
 	if code, out, se := f.reveal("--partials", partials); code != 0 {
 		t.Fatalf("%d %s %s", code, out, se)
@@ -507,7 +507,7 @@ func TestOpeningRevealTwoPartialsFails(t *testing.T) {
 	f := newOpened(t, "OPENED")
 	partials := f.partials(t, "lged/toc1", "cag/toc-cag")
 	code, _, se := f.reveal("--partials", partials)
-	if code != 1 || !strings.Contains(se, "need 4") {
+	if code != 1 || !strings.Contains(se, "need 3") {
 		t.Fatalf("%d %s", code, se)
 	}
 	if len(submits(f.h, "RevealBid")) != 0 {
@@ -527,7 +527,7 @@ func TestOpeningRevealDuplicatePartialFails(t *testing.T) {
 
 func TestOpeningRevealWrongPartialDoesNotRevealGarbage(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	p := strings.Split(f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag"), ",")
+	p := strings.Split(f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag"), ",")
 	// replace the third partial by one for a different package (same holder, wrong point)
 	sec2 := sealBidAs(t, f, "B003", 700000)
 	_ = sec2
@@ -535,13 +535,29 @@ func TestOpeningRevealWrongPartialDoesNotRevealGarbage(t *testing.T) {
 	if code != 0 {
 		t.Fatal(se)
 	}
-	p[3] = other
+	p[2] = other
 	code, _, se = f.reveal("--partials", strings.Join(p, ","))
-	if code != 1 || !strings.Contains(se, "package authentication failed") {
+	if code != 1 || !strings.Contains(se, "do not open the package") {
 		t.Fatalf("%d %s", code, se)
 	}
 	if len(submits(f.h, "RevealBid")) != 0 {
 		t.Fatal("garbage reveal submitted")
+	}
+}
+
+func TestOpeningRevealSurplusPartialsExcludesWrongOne(t *testing.T) {
+	f := newOpened(t, "OPENED")
+	p := strings.Split(f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag", "acc/toc-acc"), ",")
+	sealBidAs(t, f, "B003", 700000)
+	other, code, se := f.partialFor(t, "lged/toc1", "B003") // PE's partial is for another package
+	if code != 0 {
+		t.Fatal(se)
+	}
+	p[0] = other
+	f.h.ledger.results["RevealBid"] = "REVEALED"
+	code, out, se := f.reveal("--partials", strings.Join(p, ","))
+	if code != 0 || !strings.Contains(out, "price=900000") || !strings.Contains(se, "excluded wrong partial(s) from: lged/toc1") {
+		t.Fatalf("%d %q %q", code, out, se)
 	}
 }
 
@@ -566,7 +582,7 @@ func (f *openedFixture) partialFor(t *testing.T, holder, bidder string) (string,
 
 func TestOpeningRevealRefusesCommitmentMismatch(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
+	partials := f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag")
 	bad := f.sec
 	bad.Commitment = strings.Repeat("0", 64) // the chain holds a different commitment than the package
 	setBid(f.h, bad, "COMMITTED")
@@ -581,7 +597,7 @@ func TestOpeningRevealRefusesCommitmentMismatch(t *testing.T) {
 
 func TestOpeningRevealDryRunAndAlreadyRevealed(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
+	partials := f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag")
 	setBid(f.h, f.sec, "REVEALED")
 	code, _, se := f.reveal("--partials", partials)
 	if code != 1 || !strings.Contains(se, "REVEALED on chain") {
@@ -688,11 +704,11 @@ func newSealedHarness(t *testing.T) *harness {
 	return h
 }
 
-func TestOpeningRevealThreeLGEDPartialsRefused(t *testing.T) {
+func TestOpeningRevealPEPlusOneAllyRefused(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc1", "lged/toc2", "lged/toc3")
+	partials := f.partials(t, "lged/toc1", "bppa/toc-bppa")
 	code, _, se := f.reveal("--partials", partials)
-	if code != 1 || !strings.Contains(se, "need 4 distinct partials, got 3") {
+	if code != 1 || !strings.Contains(se, "need 3 distinct partials, got 2") {
 		t.Fatalf("%d %s", code, se)
 	}
 	if len(submits(f.h, "RevealBid")) != 0 {
@@ -787,7 +803,7 @@ func TestBidSealUsesKeyFromDocumentWithoutPub(t *testing.T) {
 
 func TestOpeningRevealRefusesUnauthenticatedKey(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
+	partials := f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag")
 	f.h.docHash = strings.Repeat("1", 64)
 	setStatus(f.h, "OPENED")
 	code, _, se := f.reveal("--partials", partials)
@@ -859,7 +875,7 @@ func TestBidSealRefusesPubNotMatchingRegisteredHash(t *testing.T) {
 
 func TestOpeningRevealRefusesUnregisteredKey(t *testing.T) {
 	f := newOpened(t, "OPENED")
-	partials := f.partials(t, "lged/toc1", "lged/toc2", "bppa/toc-bppa", "cag/toc-cag")
+	partials := f.partials(t, "lged/toc1", "bppa/toc-bppa", "cag/toc-cag")
 	f.h.ledger.results["GetOpeningKey"] = `{"sha256":"` + strings.Repeat("b", 64) + `"}`
 	code, _, se := f.reveal("--partials", partials)
 	if code != 1 || !strings.Contains(se, "not the key registered on chain") {

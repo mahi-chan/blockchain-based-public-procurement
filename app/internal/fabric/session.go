@@ -9,14 +9,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/hyperledger/fabric-gateway/pkg/client"
 	"github.com/hyperledger/fabric-gateway/pkg/hash"
 	"github.com/hyperledger/fabric-gateway/pkg/identity"
+	"github.com/hyperledger/fabric-protos-go-apiv2/peer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
@@ -118,7 +121,10 @@ func firstFile(dir string) (string, error) {
 	if len(names) == 0 {
 		return "", fmt.Errorf("no files in %s", dir)
 	}
-	sort.Strings(names)
+	if len(names) > 1 { // after a key rotation the old files may linger; guessing could sign with the wrong key
+		sort.Strings(names)
+		return "", fmt.Errorf("%d files in %s (%s): ambiguous after a rotation, remove the stale ones", len(names), dir, strings.Join(names, ", "))
+	}
 	return filepath.Join(dir, names[0]), nil
 }
 
@@ -272,7 +278,14 @@ func (s *Session) Evaluate(fn string, args ...string) ([]byte, error) {
 // Submit endorses, orders and waits for the commit of a transaction. The
 // gateway chooses endorsers from the chaincode's endorsement policy.
 func (s *Session) Submit(fn string, args ...string) ([]byte, error) {
-	return s.submit(nil, fn, args)
+	return s.submit(nil, fn, args, 1)
+}
+
+// SubmitIdempotent is Submit for calls that are safe to repeat (RevealBid,
+// RegisterOpeningKey, ...): on MVCC_READ_CONFLICT or PHANTOM_READ_CONFLICT the
+// transaction is endorsed again, up to maxAttempts times with jittered backoff.
+func (s *Session) SubmitIdempotent(fn string, args ...string) ([]byte, error) {
+	return s.submit(nil, fn, args, maxAttempts)
 }
 
 // SubmitWithOrgs forces the endorsing organisations (keys such as "lged" or MSP
@@ -282,10 +295,33 @@ func (s *Session) SubmitWithOrgs(orgs []string, fn string, args ...string) ([]by
 	if err != nil {
 		return nil, err
 	}
-	return s.submit(msps, fn, args)
+	return s.submit(msps, fn, args, 1)
 }
 
-func (s *Session) submit(msps []string, fn string, args []string) ([]byte, error) {
+const maxAttempts = 3
+
+// backoff is the pause before retry number n (1-based): 100ms * 2^(n-1), jittered to 50-100%. A var for tests.
+var backoff = func(n int) time.Duration {
+	d := 100 * time.Millisecond << (n - 1)
+	return d/2 + rand.N(d/2+1)
+}
+
+func readConflict(err error) bool {
+	var cf *CommitFailure
+	return errors.As(err, &cf) && (cf.Code == peer.TxValidationCode_MVCC_READ_CONFLICT || cf.Code == peer.TxValidationCode_PHANTOM_READ_CONFLICT)
+}
+
+func (s *Session) submit(msps []string, fn string, args []string, attempts int) ([]byte, error) {
+	for n := 1; ; n++ {
+		res, err := s.submitOnce(msps, fn, args)
+		if err == nil || n >= attempts || !readConflict(err) {
+			return res, err
+		}
+		time.Sleep(backoff(n))
+	}
+}
+
+func (s *Session) submitOnce(msps []string, fn string, args []string) ([]byte, error) {
 	opts := []client.ProposalOption{client.WithArguments(args...)}
 	if len(msps) > 0 {
 		opts = append(opts, client.WithEndorsingOrganizations(msps...))
@@ -310,7 +346,7 @@ func (s *Session) submit(msps []string, fn string, args []string) ([]byte, error
 	defer cancel3()
 	st, err := commit.StatusWithContext(statusCtx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("transaction %s: no commit status (it may still commit; check before retrying): %w", commit.TransactionID(), err)
 	}
 	if !st.Successful {
 		return nil, &CommitFailure{TxID: st.TransactionID, Code: st.Code}
