@@ -26,6 +26,7 @@ cd "$ROOT"
 NET="$ROOT/network"
 PCBD="$ROOT/app/bin/pcbd"
 D=5 # seconds per demo day, fixed by the demotime chaincode build
+GRACE=2 # SkewGrace of the demotime build: state-advancing calls wait this long past a deadline
 SLACK=${DEMO_SLACK:-45}
 case "$SLACK" in
   '' | *[!0-9]*) echo "ERROR: DEMO_SLACK must be a non-negative integer (seconds), got '$SLACK'" >&2; exit 1 ;;
@@ -92,6 +93,10 @@ echo "    IPFS node reachable at $IPFS_API"
 "$NET/network.sh" channel
 "$NET/network.sh" enroll
 "$NET/network.sh" deploy demo
+
+say "BPPA registrar puts LGED on the procuring-entity allow-list (only listed orgs may publish tenders)"
+inv bppa/registrar1 RegisterProcuringEntity LGEDMSP >/dev/null
+echo "    LGEDMSP registered as a procuring entity"
 
 say "BPPA registrar registers bidders B001-B005"
 for n in 1 2 3 4 5; do
@@ -212,7 +217,7 @@ bid DEMO-B bppa/bidder1 480000
 say "Waiting for the bid deadline, then closing both tenders (anyone may close)"
 last=$CLOSE_A
 if [ "$CLOSE_B" -gt "$last" ]; then last=$CLOSE_B; fi
-wait_until "$last" "the bid deadline"
+wait_until "$((last + GRACE))" "the bid deadline plus the clock-skew grace"
 inv civil/public CloseTender DEMO-A >/dev/null
 inv civil/public CloseTender DEMO-B >/dev/null
 seal_json=$(pc civil/public query GetSeal DEMO-A)
@@ -226,10 +231,10 @@ early=$(pc lged/toc1 opening partial --tender DEMO-A --bidder B004 --share "$SHA
 expect "$early" "ERROR: tender DEMO-A is CLOSED, opening needs OPENED" "opening partial before OPENED"
 echo "    opening partial before OPENED refused: $early"
 
-say "Tender opening committee approves opening of DEMO-A (3 members from LGED and CAG)"
-wait_until "$((CLOSE_A + D))" "the opening time"
+say "Tender opening committee approves opening of DEMO-A (3 distinct orgs: LGED as the PE, BPPA, CAG)"
+wait_until "$((CLOSE_A + D + GRACE))" "the opening time plus the clock-skew grace"
 inv lged/toc1 ApproveOpening DEMO-A >/dev/null
-inv lged/toc2 ApproveOpening DEMO-A >/dev/null
+inv bppa/toc-bppa ApproveOpening DEMO-A >/dev/null
 inv cag/toc-cag ApproveOpening DEMO-A >/dev/null
 tender_a=$(pc civil/public query GetTender DEMO-A)
 status=$(jq -r .status <<<"$tender_a")
@@ -289,7 +294,8 @@ expect "$r" "INVALID" "B005 reveal with wrong price"
 # Identities used here fit the role rules: TOC members lged/toc1, lged/toc2 (the
 # tender's PE org) and cag/toc-cag; bidders bppa/bidderN (BPPAMSP).
 say "TEC chair opens the estimate commitment (read from the local secret store) and finalises the evaluation"
-pc lged/tec1 finalize-evaluation --tender DEMO-A >/dev/null
+# the payment schedule is fixed here: one milestone for the whole winning price (B003, 700000)
+pc lged/tec1 finalize-evaluation --tender DEMO-A --milestones 700000 >/dev/null
 tender_a=$(pc civil/public query GetTender DEMO-A)
 winner=$(jq -r .winnerBidderID <<<"$tender_a")
 wprice=$(jq -r .winningPrice <<<"$tender_a")
@@ -304,7 +310,7 @@ case "$standstill_end" in
   '' | *[!0-9]*) die "standstillEndsAt is not numeric: '$standstill_end'" ;;
 esac
 [ "$standstill_end" -gt 0 ] || die "standstillEndsAt is not set after ApproveAward"
-wait_until "$standstill_end" "the standstill period"
+wait_until "$((standstill_end + GRACE))" "the standstill period plus the clock-skew grace"
 inv civil/public FinalizeAward DEMO-A >/dev/null
 inv bb/bank1 RecordPerformanceSecurity DEMO-A PS-1 70000 >/dev/null
 tender_a=$(pc civil/public query GetTender DEMO-A)
@@ -314,7 +320,7 @@ expect "$status" "CONTRACTED" "DEMO-A status after performance security"
 say "Milestone 1: engineer and civil-society monitor approve, IBAS records the payment"
 ev=$(sha "milestone-1-evidence-DEMO-A")
 inv lged/eng1 ApproveMilestone DEMO-A 1 "$ev" >/dev/null
-inv civil/monitor1 ApproveMilestone DEMO-A 1 "$ev" >/dev/null
+inv civil/monitor1 ApproveMilestone DEMO-A 1 "$ev" >/dev/null # MONITOR must come from CivilMSP, ENGINEER from the PE
 ms_json=$(pc civil/public query GetMilestone DEMO-A 1)
 ms=$(jq -r .status <<<"$ms_json")
 expect "$ms" "APPROVED" "milestone 1 after two approvals"

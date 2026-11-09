@@ -28,6 +28,7 @@ services:
       CHAINCODE_TLS_KEY_FILE: /etc/ccaas/server.key
       CHAINCODE_TLS_CERT_FILE: /etc/ccaas/server.crt
       CHAINCODE_CLIENT_CA_FILE: /etc/ccaas/ca.crt
+      PCBD_ALLOW_DEMOTIME: "1" # a demotime image refuses to start without it; ignored by the production image
     volumes:
       - ../organizations/ccaas-tls/server.key:/etc/ccaas/server.key:ro
       - ../organizations/ccaas-tls/server.crt:/etc/ccaas/server.crt:ro
