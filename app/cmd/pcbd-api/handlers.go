@@ -3,11 +3,15 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"pcbd/internal/fabric"
 )
@@ -24,7 +28,15 @@ type api struct {
 	tx  func(user, fn string, args []string) ([]byte, error) // nil unless --demo-actors
 
 	mu  sync.Mutex
-	idx map[string]string // tenderID -> last event name
+	idx map[string]*entry // tenderID -> cached view, refreshed after an event for the tender
+}
+
+// entry caches what the list endpoints show, so public requests do not each cost gateway calls.
+type entry struct {
+	event string
+	dirty bool
+	row   tenderRow
+	flags []json.RawMessage
 }
 
 func (a *api) routes() http.Handler {
@@ -62,13 +74,23 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// fail maps chaincode rejections to 400 (not found: 404). Gateway-level failures return a generic 502;
+// their detail (peer addresses, gRPC text) is only logged.
 func fail(w http.ResponseWriter, err error) {
 	msg := fabric.ErrorMessage(err)
-	code := http.StatusBadGateway
 	if strings.Contains(msg, "not found") {
-		code = http.StatusNotFound
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": msg})
+		return
 	}
-	writeJSON(w, code, map[string]string{"error": msg})
+	if st, ok := status.FromError(err); ok {
+		switch st.Code() {
+		case codes.Aborted, codes.Unknown, codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+			return
+		}
+	}
+	log.Println("gateway error:", msg)
+	writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ledger temporarily unavailable"})
 }
 
 func (a *api) eval(fn string, args ...string) (json.RawMessage, error) {
@@ -103,46 +125,78 @@ type tenderRow struct {
 	LastEvent string `json:"lastEvent"`
 }
 
-func (a *api) snapshot() map[string]string {
+// views returns the cached view of every indexed tender, loading those marked dirty. A tender that
+// cannot be loaded is skipped (logged) so one bad tender does not fail the whole list.
+func (a *api) views() []*entry {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	c := make(map[string]string, len(a.idx))
-	for k, v := range a.idx {
-		c[k] = v
+	ids := make([]string, 0, len(a.idx))
+	for id := range a.idx {
+		ids = append(ids, id)
 	}
-	return c
+	a.mu.Unlock()
+	sort.Strings(ids)
+	var out []*entry
+	for _, id := range ids {
+		a.mu.Lock()
+		e := a.idx[id]
+		need := e.dirty
+		ev := e.event
+		a.mu.Unlock()
+		if need {
+			row, fl, err := a.load(id)
+			if err != nil {
+				log.Printf("tender %s skipped: %s", id, fabric.ErrorMessage(err))
+				continue
+			}
+			row.LastEvent = ev
+			a.mu.Lock()
+			if cur := a.idx[id]; cur.event == ev { // no newer event arrived meanwhile
+				cur.row, cur.flags, cur.dirty = row, fl, false
+			}
+			a.mu.Unlock()
+		}
+		a.mu.Lock()
+		cp := *a.idx[id]
+		a.mu.Unlock()
+		if !cp.dirty {
+			out = append(out, &cp)
+		}
+	}
+	return out
+}
+
+func (a *api) load(id string) (tenderRow, []json.RawMessage, error) {
+	var t tenderRow
+	b, err := a.eval("GetTender", id)
+	if err == nil {
+		err = json.Unmarshal(b, &t)
+	}
+	if err != nil {
+		return t, nil, err
+	}
+	var fl []json.RawMessage
+	if b, err = a.eval("ListFlags", id); err == nil {
+		err = json.Unmarshal(b, &fl)
+	}
+	t.TenderID, t.FlagCount = id, len(fl)
+	return t, fl, err
 }
 
 func (a *api) listTenders(w http.ResponseWriter, _ *http.Request) {
 	rows := []tenderRow{}
-	for id, ev := range a.snapshot() {
-		var t tenderRow
-		b, err := a.eval("GetTender", id)
-		if err == nil {
-			err = json.Unmarshal(b, &t)
-		}
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		var fl []json.RawMessage
-		if b, err = a.eval("ListFlags", id); err == nil {
-			err = json.Unmarshal(b, &fl)
-		}
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		t.TenderID, t.FlagCount, t.LastEvent = id, len(fl), ev
-		rows = append(rows, t)
+	for _, e := range a.views() {
+		rows = append(rows, e.row)
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].TenderID < rows[j].TenderID })
 	writeJSON(w, 200, rows)
 }
 
 // bids passes through what the chaincode returns (it redacts for non-oversight callers). Before the tender
 // is OPENED the API additionally reduces the answer to a count and the commitments, so a bidder can still
 // check inclusion but no bidder identity or price can reach the portal even from a misbehaving ledger.
+// openedOrLater lists the statuses (chaincode/model.go) from which bidder identities are public.
+// FAILED is not included: a tender can fail before it was ever opened.
+var openedOrLater = map[string]bool{"OPENED": true, "EVALUATED": true, "AWARD_PROPOSED": true, "UNDER_REVIEW": true, "AWARDED": true, "CONTRACTED": true}
+
 func (a *api) bids(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	tb, err := a.eval("GetTender", id)
@@ -159,7 +213,7 @@ func (a *api) bids(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if t.Status != "PUBLISHED" && t.Status != "CLOSED" {
+	if openedOrLater[t.Status] {
 		writeJSON(w, 200, b)
 		return
 	}
@@ -200,6 +254,10 @@ func (a *api) verify(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "bad request body"})
 		return
 	}
+	if in.TenderID == "" || in.Commitment == "" || len(in.Proof) == 0 || string(in.Proof) == "null" {
+		writeJSON(w, 400, map[string]string{"error": "tenderID, commitment and proof are required"})
+		return
+	}
 	proof := string(in.Proof)
 	var s string
 	if json.Unmarshal(in.Proof, &s) == nil { // proof pasted as a JSON string
@@ -219,17 +277,8 @@ func (a *api) allFlags(w http.ResponseWriter, _ *http.Request) {
 		raw      json.RawMessage
 	}
 	var all []flag
-	for id := range a.snapshot() {
-		b, err := a.eval("ListFlags", id)
-		var fs []json.RawMessage
-		if err == nil {
-			err = json.Unmarshal(b, &fs)
-		}
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		for _, raw := range fs {
+	for _, e := range a.views() {
+		for _, raw := range e.flags {
 			f := flag{raw: raw}
 			_ = json.Unmarshal(raw, &f)
 			all = append(all, f)
@@ -256,6 +305,10 @@ func (a *api) demoTx(w http.ResponseWriter, r *http.Request) {
 	var args []string
 	if user == "" || json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&args) != nil {
 		writeJSON(w, 400, map[string]string{"error": "X-PCBD-User header and a JSON array of string arguments required"})
+		return
+	}
+	if _, _, err := fabric.ParseIdentity(user); err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
 	b, err := a.tx(user, r.PathValue("fn"), args)
@@ -286,7 +339,7 @@ func checkListen(addr string, public bool) error {
 	return nil
 }
 
-// track feeds chaincode events into the tender index.
+// track feeds chaincode events into the tender index and marks the tender's cached view stale.
 func (a *api) track(name string, payload []byte) {
 	var p struct {
 		TenderID string `json:"tenderID"`
@@ -296,7 +349,9 @@ func (a *api) track(name string, payload []byte) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, known := a.idx[p.TenderID]; known || name == "TenderPublished" {
-		a.idx[p.TenderID] = name
+	if e, known := a.idx[p.TenderID]; known {
+		e.event, e.dirty = name, true
+	} else if name == "TenderPublished" {
+		a.idx[p.TenderID] = &entry{event: name, dirty: true}
 	}
 }

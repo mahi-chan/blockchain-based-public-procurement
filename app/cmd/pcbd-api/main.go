@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 
 	"pcbd/internal/fabric"
@@ -53,12 +54,12 @@ func run(args []string) error {
 	}
 	defer s.Close()
 
-	a := &api{led: s, idx: map[string]string{}}
+	a := &api{led: s, idx: map[string]*entry{}}
 	if *demo {
 		log.Println("WARNING: --demo-actors holds user private keys in this process; demo use only, never production")
 		a.tx = newTxRunner(cfg)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go a.follow(ctx, s)
 
@@ -71,33 +72,44 @@ func run(args []string) error {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
-	go func() { <-ctx.Done(); _ = srv.Shutdown(context.Background()) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
 	log.Printf("portal on http://%s/", *listen)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-done
 	return nil
 }
 
 // follow replays all chaincode events from block 0 into the tender index and keeps following,
 // reconnecting with a pause; the index is rebuilt on restart (the ledger stays the source of truth).
 func (a *api) follow(ctx context.Context, s *fabric.Session) {
+	var next uint64
 	for ctx.Err() == nil {
-		ch, err := s.Events(ctx, 0)
+		ch, err := s.Events(ctx, next)
 		if err != nil {
 			log.Println("events:", fabric.ErrorMessage(err))
 		} else {
 			for ev := range ch {
 				a.track(ev.EventName, ev.Payload)
+				next = ev.BlockNumber // re-reading this block on reconnect is harmless: track is idempotent
 			}
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(3 * time.Second):
-			// Replaying from 0 on reconnect is idempotent: track only overwrites last-event names.
 		}
 	}
 }
+
+const maxSessions = 32 // identities are validated and must be enrolled, so this is a backstop
 
 // newTxRunner returns a submitter that opens (and caches) one gateway session per "org/user".
 func newTxRunner(base fabric.Config) func(user, fn string, args []string) ([]byte, error) {
@@ -106,6 +118,10 @@ func newTxRunner(base fabric.Config) func(user, fn string, args []string) ([]byt
 	return func(user, fn string, args []string) ([]byte, error) {
 		mu.Lock()
 		s, ok := sessions[user]
+		if !ok && len(sessions) >= maxSessions {
+			mu.Unlock()
+			return nil, errors.New("too many demo sessions")
+		}
 		if !ok {
 			cfg := base
 			cfg.User = user

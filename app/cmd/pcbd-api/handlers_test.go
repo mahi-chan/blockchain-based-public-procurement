@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"pcbd/internal/fabric"
 )
 
@@ -32,9 +35,9 @@ const redactedBids = `[{"docType":"bid","tenderID":"T1","commitment":"c1","statu
 const leakyBids = `[{"tenderID":"T1","bidderID":"B001","commitment":"c1","price":5,"status":"COMMITTED"},{"bidderID":"B002","commitment":"c2","status":"COMMITTED"},{"bidderID":"B003","commitment":"c3","status":"COMMITTED"}]`
 
 func newH(f *fakeLedger) *api {
-	a := &api{led: f, idx: map[string]string{}}
-	a.idx["T2"] = "TenderPublished"
-	a.idx["T1"] = "TenderPublished"
+	a := &api{led: f, idx: map[string]*entry{}}
+	a.idx["T2"] = &entry{event: "TenderPublished", dirty: true}
+	a.idx["T1"] = &entry{event: "TenderPublished", dirty: true}
 	return a
 }
 
@@ -59,7 +62,7 @@ func TestListTendersSorted(t *testing.T) {
 }
 
 func TestBidsHiddenBeforeOpened(t *testing.T) {
-	for _, st := range []string{"PUBLISHED", "CLOSED"} {
+	for _, st := range []string{"PUBLISHED", "CLOSED", "FAILED"} {
 		f := &fakeLedger{data: map[string]string{
 			"GetTender|T1": `{"status":"` + st + `"}`,
 			"ListBids|T1":  leakyBids, // a misbehaving ledger must not leak through
@@ -224,14 +227,14 @@ func TestCheckListen(t *testing.T) {
 }
 
 func TestTrackIndexesOnlyPublishedTenders(t *testing.T) {
-	a := &api{idx: map[string]string{}}
+	a := &api{idx: map[string]*entry{}}
 	a.track("BidCommitted", []byte(`{"tenderID":"X"}`)) // unknown tender: ignored
 	a.track("TenderPublished", []byte(`{"tenderID":"X"}`))
 	a.track("BidCommitted", []byte(`{"tenderID":"X"}`))
 	a.track("BidderRegistered", []byte(`{"bidderID":"B1"}`))
 	a.track("TenderPublished", []byte(`junk`))
-	if s := a.snapshot(); len(s) != 1 || s["X"] != "BidCommitted" {
-		t.Fatal(s)
+	if len(a.idx) != 1 || a.idx["X"].event != "BidCommitted" || !a.idx["X"].dirty {
+		t.Fatal(a.idx)
 	}
 }
 
@@ -247,5 +250,68 @@ func TestTxRunnerConnectFailure(t *testing.T) {
 	tx := newTxRunner(fabric.Config{NetworkDir: t.TempDir()})
 	if _, err := tx("lged/nobody", "Fn", nil); err == nil {
 		t.Fatal("expected a connect error for an unenrolled user")
+	}
+}
+
+func TestFailClassification(t *testing.T) {
+	code := func(err error) int {
+		rec := httptest.NewRecorder()
+		fail(rec, err)
+		if strings.Contains(rec.Body.String(), "10.0.0.1") {
+			t.Fatal("gateway detail leaked")
+		}
+		return rec.Code
+	}
+	if c := code(status.Error(codes.Aborted, "role not allowed")); c != 400 {
+		t.Fatal(c)
+	}
+	if c := code(status.Error(codes.Unavailable, "dial 10.0.0.1:7051")); c != 502 {
+		t.Fatal(c)
+	}
+}
+
+func TestVerifyRequiresAllFields(t *testing.T) {
+	for _, b := range []string{`{"commitment":"c","proof":{}}`, `{"tenderID":"T","proof":{}}`, `{"tenderID":"T","commitment":"c"}`} {
+		rec := httptest.NewRecorder()
+		newH(&fakeLedger{}).routes().ServeHTTP(rec, httptest.NewRequest("POST", "/api/verify", strings.NewReader(b)))
+		if rec.Code != 400 {
+			t.Fatal(b, rec.Code)
+		}
+	}
+}
+
+func TestListSkipsBadTenderAndCaches(t *testing.T) {
+	f := &fakeLedger{data: map[string]string{
+		"GetTender|T1": `{"status":"OPENED"}`, "ListFlags|T1": `[]`,
+	}} // T2 missing: fails to load
+	a := newH(f)
+	for i := 0; i < 3; i++ {
+		if r := get(a, "/api/tenders"); r.Code != 200 || strings.Contains(r.Body.String(), "T2") || !strings.Contains(r.Body.String(), "T1") {
+			t.Fatal(r.Code, r.Body)
+		}
+	}
+	n := 0
+	for _, g := range f.got {
+		if g == "GetTender|T1" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("T1 loaded %d times, want 1 (cached)", n)
+	}
+}
+
+func TestTxRejectsBadIdentity(t *testing.T) {
+	a := newH(&fakeLedger{})
+	a.tx = func(string, string, []string) ([]byte, error) { t.Fatal("called"); return nil, nil }
+	for _, u := range []string{"nosuchorg/x", "lged/../x", "lged"} {
+		req := httptest.NewRequest("POST", "/api/tx/F", strings.NewReader(`[]`))
+		req.Host = "127.0.0.1:8090"
+		req.Header.Set("X-PCBD-User", u)
+		rec := httptest.NewRecorder()
+		a.routes().ServeHTTP(rec, req)
+		if rec.Code != 400 {
+			t.Fatal(u, rec.Code)
+		}
 	}
 }
