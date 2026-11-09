@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -338,6 +339,23 @@ func TestSubmitIdempotentRetriesReadConflict(t *testing.T) {
 	}
 	if fg.endorses != 3 {
 		t.Fatalf("endorsed %d times, want 3 (re-endorsed on each attempt)", fg.endorses)
+	}
+}
+
+func TestSubmitTxReturnsTxIDAndBlock(t *testing.T) {
+	s := connectFake(t, &fakeGateway{})
+	res, err := s.SubmitTx("Fn", "a")
+	if err != nil || string(res.Payload) != "REVEALED" || res.Block != 7 || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(res.TxID) {
+		t.Fatal(res, err)
+	}
+}
+
+func TestSubmitTxRetriesReadConflict(t *testing.T) {
+	fastBackoff(t)
+	fg := &fakeGateway{conflicts: 1}
+	s := connectFake(t, fg)
+	if _, err := s.SubmitTx("Fn", "a"); err != nil || fg.endorses != 2 {
+		t.Fatalf("err %v after %d endorsements", err, fg.endorses)
 	}
 }
 
