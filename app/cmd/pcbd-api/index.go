@@ -5,7 +5,7 @@ import (
 	"io/fs"
 )
 
-//go:embed ui
+//go:embed ui web
 var uiEmbed embed.FS
 
 func uiFS() fs.FS {

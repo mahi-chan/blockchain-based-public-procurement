@@ -1,0 +1,10 @@
+{{define "login"}}{{template "head" .}}
+<p>Sign in with the account sheet you were given for this demonstration.</p>
+<form method="post" action="/login" novalidate>
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="next" value="{{.Data.Next}}">
+{{template "textfield" (field .Errors "username" "Username" .Data.Username "text")}}
+{{template "textfield" (field nil "password" "Password" "" "password")}}
+<button type="submit" class="button">Sign in</button>
+</form>
+{{template "foot" .}}{{end}}

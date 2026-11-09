@@ -41,7 +41,11 @@ func newPortal(st *stateDir, a *api, now func() time.Time) (*portal, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &portal{st: st, accts: newAccountStore(st, now), sess: ss, api: a, now: now}, nil
+	t, err := loadTemplates()
+	if err != nil {
+		return nil, err
+	}
+	return &portal{st: st, accts: newAccountStore(st, now), sess: ss, api: a, now: now, tmpl: t}, nil
 }
 
 func (p *portal) register(m *http.ServeMux) {
@@ -49,6 +53,7 @@ func (p *portal) register(m *http.ServeMux) {
 	m.HandleFunc("POST /login", p.loginSubmit)
 	m.HandleFunc("POST /logout", p.auth(p.logout))
 	m.HandleFunc("GET /inbox", p.auth(p.inbox))
+	m.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS())))
 }
 
 // inbox is a placeholder until the task inbox exists.

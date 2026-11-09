@@ -1,0 +1,42 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} - ProcureChain-BD — demonstration system</title>
+<link rel="stylesheet" href="/static/portal.css">
+<script src="/static/portal.js" defer></script>
+</head>
+<body>
+<a href="#main" class="skip">Skip to main content</a>
+<header class="site-header">
+<div class="wrap">
+<p class="site-name">ProcureChain-BD — demonstration system</p>
+{{with .User}}<p id="who">{{.Org}} · {{.Title}} · {{.Username}}</p>
+<form method="post" action="/logout" class="signout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="link-button">Sign out</button></form>{{end}}
+</div>
+</header>
+<div class="wrap">
+<main id="main">
+{{if .Errors}}<div id="error-summary" role="alert" tabindex="-1">
+<p class="summary-title">There is a problem</p>
+<ul>{{range .Errors}}<li><a href="#f-{{.Field}}">{{.Message}}</a></li>{{end}}</ul>
+</div>{{end}}
+{{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+<h1>{{.Title}}</h1>
+{{end}}
+{{define "foot"}}</main>
+</div>
+<footer class="site-footer">
+<div class="wrap">
+<p>ProcureChain-BD is a demonstration system. Keys and salts for this step are held by the demonstration server (custodial gateway).</p>
+</div>
+</footer>
+</body>
+</html>
+{{end}}
+{{define "textfield"}}<div class="field{{if .Err}} field-error{{end}}">
+<label for="f-{{.Name}}">{{.Label}}</label>
+{{if .Err}}<p id="e-{{.Name}}" class="error-message">{{.Err}}</p>{{end}}
+<input id="f-{{.Name}}" name="{{.Name}}" type="{{.Type}}"{{if .Value}} value="{{.Value}}"{{end}}{{if .Err}} aria-describedby="e-{{.Name}}"{{end}}>
+</div>{{end}}

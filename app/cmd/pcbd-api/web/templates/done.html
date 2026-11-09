@@ -1,0 +1,11 @@
+{{define "done"}}{{template "head" .}}
+{{with .Data}}<div class="confirmation" role="status">
+<p>{{.Message}}</p>
+<dl>
+<dt>Transaction ID</dt><dd class="mono">{{.TxID}}</dd>
+<dt>Block</dt><dd>{{.Block}}</dd>
+<dt>Signed by</dt><dd>{{.Identity}}</dd>
+</dl>
+</div>
+<p><a href="{{.Next}}" class="button">Continue</a></p>{{end}}
+{{template "foot" .}}{{end}}
