@@ -21,7 +21,7 @@ python3 network/tests/static_check.py
 echo "==> configtx.yaml with Fabric ${FABRIC_VERSION} configtxgen"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-curl -fsSL --retry 3 -o "$WORK/$FABRIC_TGZ" "$FABRIC_URL"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$WORK/$FABRIC_TGZ" "$FABRIC_URL"
 echo "$FABRIC_SHA256  $WORK/$FABRIC_TGZ" | sha256sum -c -
 mkdir "$WORK/fabric"
 tar -xzf "$WORK/$FABRIC_TGZ" -C "$WORK/fabric" bin/configtxgen bin/cryptogen
