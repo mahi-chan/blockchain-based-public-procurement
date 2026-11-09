@@ -35,24 +35,45 @@ const (
 
 var errNotServed = errors.New("identity not served by this portal")
 
-type pool struct {
-	base fabric.Config
-	mu   sync.Mutex
-	sess map[string]*fabric.Session
+type poolEntry struct {
+	mu sync.Mutex // held while connecting, so a slow peer blocks only callers of the same identity
+	s  *fabric.Session
 }
 
-func newPool(base fabric.Config) *pool { return &pool{base: base, sess: map[string]*fabric.Session{}} }
+type pool struct {
+	base   fabric.Config
+	mu     sync.Mutex
+	closed bool
+	sess   map[string]*poolEntry
+}
+
+func newPool(base fabric.Config) *pool { return &pool{base: base, sess: map[string]*poolEntry{}} }
+
+var errPoolClosed = errors.New("gateway pool is closed")
 
 // session returns the cached session for identity on chaincode cc, connecting on first use.
 func (p *pool) session(identity, cc string) (*fabric.Session, error) {
 	key := identity + "@" + cc
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if s, ok := p.sess[key]; ok {
-		return s, nil
+	if p.closed {
+		p.mu.Unlock()
+		return nil, errPoolClosed
 	}
-	if len(p.sess) >= maxSessions {
-		return nil, errors.New("too many gateway sessions")
+	e, ok := p.sess[key]
+	if !ok {
+		if len(p.sess) >= maxSessions {
+			p.mu.Unlock()
+			return nil, errors.New("too many gateway sessions")
+		}
+		e = &poolEntry{}
+		p.sess[key] = e
+	}
+	p.mu.Unlock()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.s != nil {
+		return e.s, nil
 	}
 	cfg := p.base
 	cfg.User = identity
@@ -60,10 +81,19 @@ func (p *pool) session(identity, cc string) (*fabric.Session, error) {
 		cfg.Chaincode = cc
 	}
 	s, err := fabric.ConnectConfig(cfg)
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if err != nil {
+		if p.sess[key] == e {
+			delete(p.sess, key) // a failed connect is retried, and does not use up a slot
+		}
 		return nil, err
 	}
-	p.sess[key] = s
+	if p.closed {
+		s.Close()
+		return nil, errPoolClosed
+	}
+	e.s = s
 	return s, nil
 }
 
@@ -110,11 +140,30 @@ func (p *pool) Admin(org string) (evaluator, error) {
 	return p.session(org+"/Admin", qscc)
 }
 
+// SubmitDemo serves --demo-actors only: any well-formed org/user identity, not just the roster.
+func (p *pool) SubmitDemo(identity, fn string, args ...string) (fabric.TxResult, error) {
+	if _, _, err := fabric.ParseIdentity(identity); err != nil {
+		return fabric.TxResult{}, err
+	}
+	s, err := p.session(identity, "")
+	if err != nil {
+		return fabric.TxResult{}, err
+	}
+	return s.SubmitTx(fn, args...)
+}
+
 func (p *pool) Close() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	for k, s := range p.sess {
-		s.Close()
-		delete(p.sess, k)
+	p.closed = true
+	entries := p.sess
+	p.sess = map[string]*poolEntry{}
+	p.mu.Unlock()
+	for _, e := range entries {
+		e.mu.Lock()
+		if e.s != nil {
+			e.s.Close()
+			e.s = nil
+		}
+		e.mu.Unlock()
 	}
 }

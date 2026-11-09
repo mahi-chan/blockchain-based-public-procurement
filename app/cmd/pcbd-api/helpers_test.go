@@ -64,6 +64,11 @@ func (f *fakeGW) Submit(identity, fn string, args ...string) (fabric.TxResult, e
 	return fabric.TxResult{Payload: []byte(f.data[gwKey(identity, fn, args)]), TxID: fmt.Sprintf("%064x", f.n), Block: uint64(f.n)}, nil
 }
 
+// SubmitDemo has no roster check, like the real pool's demo path.
+func (f *fakeGW) SubmitDemo(identity, fn string, args ...string) (fabric.TxResult, error) {
+	return f.Submit(identity, fn, args...)
+}
+
 func (f *fakeGW) Attribute(identity, name string) (string, error) {
 	if v, ok := f.attrs[identity+"|"+name]; ok {
 		return v, nil
@@ -145,7 +150,7 @@ func (p *portal) handler() http.Handler {
 // login opens a session for identity directly (the login form is tested separately) and returns its cookie.
 func (p *portal) login(t *testing.T, identity string) *http.Cookie {
 	t.Helper()
-	id, _, err := p.sess.create(username(identity))
+	id, _, err := p.sess.create(username(identity), p.accts.stamp(username(identity)))
 	if err != nil {
 		t.Fatal(err)
 	}

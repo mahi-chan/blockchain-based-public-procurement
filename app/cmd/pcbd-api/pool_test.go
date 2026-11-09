@@ -130,7 +130,7 @@ func TestDemoTxStillWorksThroughPool(t *testing.T) {
 	a := newH(&fakeLedger{})
 	a.tx = poolTx(gw)
 	req := httptest.NewRequest("POST", "/api/tx/Fn", strings.NewReader(`["x"]`))
-	req.Host = "127.0.0.1:8090"
+	req.Host, req.RemoteAddr = "127.0.0.1:8090", "127.0.0.1:5000"
 	req.Header.Set("X-PCBD-User", "lged/pe1")
 	rec := httptest.NewRecorder()
 	a.routes().ServeHTTP(rec, req)
@@ -154,4 +154,72 @@ func TestFakeGWTxResult(t *testing.T) {
 	if v, err := gw.Attribute("bppa/bidder1", "bidderId"); err != nil || v != "B001" {
 		t.Fatal(v, err)
 	}
+}
+
+func TestDemoTxRefusesNonLocalPeerAndTunnelTraffic(t *testing.T) {
+	a := newH(&fakeLedger{})
+	a.tx = func(string, string, []string) ([]byte, error) { t.Fatal("called"); return nil, nil }
+	for name, mod := range map[string]func(*http.Request){
+		"remote peer with a loopback Host": func(r *http.Request) { r.RemoteAddr = "203.0.113.9:1" },
+		"tunnel header":                    func(r *http.Request) { r.Header.Set("Cf-Connecting-Ip", "203.0.113.9") },
+	} {
+		req := httptest.NewRequest("POST", "/api/tx/F", strings.NewReader(`[]`))
+		req.Host, req.RemoteAddr = "localhost:8090", "127.0.0.1:5000"
+		req.Header.Set("X-PCBD-User", "lged/pe1")
+		mod(req)
+		rec := httptest.NewRecorder()
+		a.routes().ServeHTTP(rec, req)
+		if rec.Code != 403 {
+			t.Errorf("%s: %d", name, rec.Code)
+		}
+	}
+}
+
+func TestDemoPathServesNonRosterIdentitiesPortalPathDoesNot(t *testing.T) {
+	p := newPool(fabric.Config{NetworkDir: t.TempDir()})
+	defer p.Close()
+	for _, id := range []string{"lged/toc2", "civil/public", "finance/ibas1", "lged/Admin"} {
+		if _, err := p.SubmitDemo(id, "Fn"); err == nil || errors.Is(err, errNotServed) {
+			t.Errorf("SubmitDemo(%q) = %v, want a connect error", id, err)
+		}
+		if _, err := p.Submit(id, "Fn"); !errors.Is(err, errNotServed) {
+			t.Errorf("Submit(%q) = %v", id, err)
+		}
+	}
+	if _, err := p.SubmitDemo("nosuchorg/x", "Fn"); err == nil {
+		t.Fatal("malformed identity accepted")
+	}
+}
+
+func TestPoolRefusesSessionsAfterClose(t *testing.T) {
+	p := newPool(fabric.Config{NetworkDir: t.TempDir()})
+	p.Close()
+	if _, err := p.session("lged/pe1", ""); !errors.Is(err, errPoolClosed) {
+		t.Fatal(err)
+	}
+	if _, err := p.Submit("lged/pe1", "Fn"); !errors.Is(err, errPoolClosed) {
+		t.Fatal(err)
+	}
+}
+
+func TestPoolFailedConnectDoesNotUseASlotOrBlockOthers(t *testing.T) {
+	p := newPool(fabric.Config{NetworkDir: t.TempDir()})
+	defer p.Close()
+	for range maxSessions + 5 {
+		if _, err := p.session("lged/pe1", ""); err == nil || strings.Contains(err.Error(), "too many") {
+			t.Fatal(err)
+		}
+	}
+	if len(p.sess) != 0 {
+		t.Fatal("failed entries leaked", len(p.sess))
+	}
+	p.mu.Lock() // the pool mutex must not be held while one identity connects
+	e := &poolEntry{}
+	p.sess["lged/pe1@"] = e
+	p.mu.Unlock()
+	e.mu.Lock()
+	done := make(chan struct{})
+	go func() { _, _ = p.session("bppa/bidder1", ""); close(done) }()
+	<-done // would deadlock if a slow identity blocked the others
+	e.mu.Unlock()
 }

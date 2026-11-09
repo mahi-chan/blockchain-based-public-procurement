@@ -336,6 +336,11 @@ func (a *api) demoTx(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, map[string]string{"error": "forbidden host"})
 		return
 	}
+	// The peer itself must be local, and tunnel traffic (it arrives from 127.0.0.1 but carries Cf-Connecting-Ip) is refused.
+	if !isLoopbackPeer(r) || r.Header.Get("Cf-Connecting-Ip") != "" {
+		writeJSON(w, 403, map[string]string{"error": "forbidden client"})
+		return
+	}
 	user := r.Header.Get("X-PCBD-User")
 	var args []string
 	if user == "" || json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&args) != nil {

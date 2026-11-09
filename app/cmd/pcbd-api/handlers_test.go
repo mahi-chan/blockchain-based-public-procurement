@@ -156,7 +156,7 @@ func TestTxEndpointWhenEnabled(t *testing.T) {
 	}
 	do := func(host, fn, user string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/api/tx/"+fn, strings.NewReader(`["x"]`))
-		req.Host = host
+		req.Host, req.RemoteAddr = host, "127.0.0.1:5000"
 		if user != "" {
 			req.Header.Set("X-PCBD-User", user)
 		}
@@ -305,7 +305,7 @@ func TestTxRejectsBadIdentity(t *testing.T) {
 	a.tx = func(string, string, []string) ([]byte, error) { t.Fatal("called"); return nil, nil }
 	for _, u := range []string{"nosuchorg/x", "lged/../x", "lged"} {
 		req := httptest.NewRequest("POST", "/api/tx/F", strings.NewReader(`[]`))
-		req.Host = "127.0.0.1:8090"
+		req.Host, req.RemoteAddr = "127.0.0.1:8090", "127.0.0.1:5000"
 		req.Header.Set("X-PCBD-User", u)
 		rec := httptest.NewRecorder()
 		a.routes().ServeHTTP(rec, req)

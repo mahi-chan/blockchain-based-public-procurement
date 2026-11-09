@@ -70,8 +70,13 @@ func (p *portal) inbox(w http.ResponseWriter, r *http.Request, u *user) {
 
 // localPath returns next only if it is a same-site absolute path (no scheme, host, backslash or control character).
 func localPath(next string) string {
-	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsAny(next, "\\\r\n\x00") {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsRune(next, '\\') {
 		return "/inbox"
+	}
+	for i := 0; i < len(next); i++ {
+		if next[i] < 0x20 || next[i] == 0x7f { // browsers strip tabs and newlines, turning "/<TAB>/host" into "//host"
+			return "/inbox"
+		}
 	}
 	return next
 }
@@ -89,6 +94,10 @@ func (p *portal) auth(h func(http.ResponseWriter, *http.Request, *user)) http.Ha
 		e, known := rosterEntry{}, false
 		if ok {
 			e, known = rosterByUser(s.Username)
+			if known && (s.Stamp == "" || s.Stamp != p.accts.stamp(s.Username)) { // password reset since login
+				p.sess.destroy(c.Value)
+				known = false
+			}
 		}
 		if !ok || !known {
 			to := "/login"
@@ -159,7 +168,7 @@ func (p *portal) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "service temporarily unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	id, _, err := p.sess.create(a.Username)
+	id, _, err := p.sess.create(a.Username, p.accts.stamp(a.Username))
 	if err != nil {
 		log.Printf("session create: %v", err)
 		http.Error(w, "service temporarily unavailable", http.StatusServiceUnavailable)

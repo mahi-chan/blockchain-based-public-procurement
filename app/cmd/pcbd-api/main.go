@@ -147,9 +147,11 @@ func defStr(p *string, def string) {
 }
 
 // poolTx adapts the pool to the --demo-actors submitter.
-func poolTx(g gateway) func(user, fn string, args []string) ([]byte, error) {
+func poolTx(g interface {
+	SubmitDemo(identity, fn string, args ...string) (fabric.TxResult, error)
+}) func(user, fn string, args []string) ([]byte, error) {
 	return func(user, fn string, args []string) ([]byte, error) {
-		r, err := g.Submit(user, fn, args...)
+		r, err := g.SubmitDemo(user, fn, args...)
 		return r.Payload, err
 	}
 }

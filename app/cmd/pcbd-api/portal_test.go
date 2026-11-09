@@ -177,7 +177,7 @@ func TestResetPasswordsDropsSessions(t *testing.T) {
 func TestNextParamIsLocalOnly(t *testing.T) {
 	p, _, pw := newTestPortal(t)
 	h := p.handler()
-	for next, want := range map[string]string{"//evil.example": "/inbox", "https://evil": "/inbox", "/\\evil": "/inbox", "": "/inbox", "/tender/T1": "/tender/T1"} {
+	for next, want := range map[string]string{"//evil.example": "/inbox", "https://evil": "/inbox", "/\\evil": "/inbox", "/\t/evil.example": "/inbox", "/\n/evil.example": "/inbox", "/a\x7fb": "/inbox", "": "/inbox", "/tender/T1": "/tender/T1"} {
 		c, tok := loginForm(t, h, "")
 		rec := postForm(t, h, "/login", c, tok, url.Values{"username": {"lged-pe1"}, "password": {pw["lged/pe1"]}, "next": {next}})
 		if rec.Code != 303 || rec.Header().Get("Location") != want {
@@ -193,6 +193,27 @@ func TestNextParamIsLocalOnly(t *testing.T) {
 func TestLoginPageRedirectsWhenSignedIn(t *testing.T) {
 	p, _, _ := newTestPortal(t)
 	if r := getAs(t, p.handler(), "/login", p.login(t, "lged/pe1")); r.Code != 303 {
+		t.Fatal(r.Code)
+	}
+}
+
+func TestPasswordResetEndsLiveSessions(t *testing.T) {
+	p, _, _ := newTestPortal(t)
+	h := p.handler() // the same running store before and after the reset
+	c, other := p.login(t, "lged/pe1"), p.login(t, "lged/tec1")
+	if r := getAs(t, h, "/inbox", c); r.Code != 200 {
+		t.Fatal(r.Code)
+	}
+	if err := run([]string{"accounts", "reset-passwords", "--state", p.st.root, "--sheet", p.st.root + "/../sheet.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ck := range []*http.Cookie{c, other} {
+		if r := getAs(t, h, "/inbox", ck); r.Code != 303 || !strings.HasPrefix(r.Header().Get("Location"), "/login") {
+			t.Fatalf("session survived the reset: %d", r.Code)
+		}
+	}
+	// a session opened after the reset works
+	if r := getAs(t, h, "/inbox", p.login(t, "lged/pe1")); r.Code != 200 {
 		t.Fatal(r.Code)
 	}
 }

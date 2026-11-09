@@ -2,8 +2,10 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -192,6 +194,18 @@ func (s *accountStore) authenticate(user, password, client string) (account, err
 		return account{}, errBadLogin
 	}
 	return a, nil
+}
+
+// stamp fingerprints the account's current password hash ("" for an unknown account or unreadable store).
+func (s *accountStore) stamp(user string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.load()
+	if err != nil || m[user].Hash == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte(m[user].Hash))
+	return hex.EncodeToString(h[:8])
 }
 
 func (s *accountStore) clientFailed(client string, now time.Time) {

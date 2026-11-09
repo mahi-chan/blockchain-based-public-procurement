@@ -35,6 +35,7 @@ type webSession struct {
 	Username          string
 	Created, LastSeen int64
 	CSRF              string
+	Stamp             string // fingerprint of the account password hash; a password reset changes it and ends the session
 	Flash             *confirmation
 }
 
@@ -76,7 +77,7 @@ func (s *sessionStore) expired(w webSession, now time.Time) bool {
 }
 
 // create starts a session for username and returns the cookie value (always a fresh ID: no session fixation).
-func (s *sessionStore) create(username string) (string, *webSession, error) {
+func (s *sessionStore) create(username, stamp string) (string, *webSession, error) {
 	id, err := randomToken()
 	if err != nil {
 		return "", nil, err
@@ -93,7 +94,7 @@ func (s *sessionStore) create(username string) (string, *webSession, error) {
 			delete(s.m, k)
 		}
 	}
-	w := webSession{Username: username, Created: now.Unix(), LastSeen: now.Unix(), CSRF: csrf}
+	w := webSession{Username: username, Created: now.Unix(), LastSeen: now.Unix(), CSRF: csrf, Stamp: stamp}
 	s.m[sessKey(id)] = w
 	if err := s.persist(); err != nil {
 		delete(s.m, sessKey(id))
