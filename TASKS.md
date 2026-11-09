@@ -32,6 +32,7 @@ Phases 1–6 built; main runs live in CI on every push: full network up (7 Smart
 - PR #14 B5 CI: only secrets named in .ci/config INTEGRATION_SECRETS reach stage 5 (template in ~/dotclaude, uncommitted there). GitHub environments not used: private repos need a paid plan.
 - PR #15 D3 per-org key bootstrap (openssl per org, only public MSP parts in network/exchange/, cryptogen removed; live up/channel/enroll/deploy/smoke passed locally); needs CI + review. Known limit: CA signs with the org root (no intermediate); HSM documented, not built.
 - PR (docs/d1-opening-wording): report §4.4, plan and network README say 3-of-5 per D1; report still 15 pages.
+- PR impl/phase-8-e2e: Phase 8 scenario tests (app/e2e/scenario_*_test.go, `//go:build integration`, run inside TestLiveNetworkAndDemo after the demo, before the fault test): lifecycle, all 15 flags, roles, key-level and default policy, deadline edges, threshold opening, cert fingerprint, 5 concurrent bidders on one tender. Compile-checked only (vet); first live run is CI. Not covered: unregistered bidder (needs `enroll --bench`, not enrolled by the harness).
 
 ## Next
 - PR impl/phase-7-portal: pcbd-api (Phase 7) built, live-checked; start: `cd app && go run ./cmd/pcbd-api --network ../network --as civil/public` (demo.sh not changed, other PRs touch it); needs QA browser check + review.
