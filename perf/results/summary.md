@@ -1,24 +1,34 @@
 # Performance summary (single host)
 
-Mean of 3 runs of 60 s each. Latencies are of successful transactions in ms (submit = until commit is
-confirmed by the gateway); TPS counts successes only; failures are the mean per 60 s run.
+Mean of 3 runs of 60 s each (`runs.log` has the verbatim tool output of every run). Latencies are of successful
+transactions in ms (submit = until the gateway confirms the commit); TPS counts successes only. p50/p95/p99 are the
+mean of the per-run percentiles (approximate, not percentiles of the pooled samples). Run-to-run spread is large on
+a shared host (e.g. 20 workers, shared tender: 38 to 70 TPS), so read these as orders of magnitude.
 
-| workers | mode | TPS | p50 | p95 | p99 | failures |
+Chaincode at main after PR #20 (SubmitBid checks duplicate commitments by a point read of a BIDCOMMIT index).
+
+| workers | mode | TPS | p50 | p95 | p99 | failures per run |
 |---|---|---|---|---|---|---|
-| 1 | submit (SubmitBid) | 12.4 | 61 | 167 | 192 | 0 |
-| 5 | submit, one shared tender | 7.1 | 115 | 273 | 348 | 1698 |
-| 20 | submit, one shared tender | 4.0 | 235 | 485 | 714 | 5570 |
-| 5 | submit, one tender per worker | 32.6 | 118 | 301 | 407 | 0 |
-| 20 | submit, one tender per worker | 54.9 | 293 | 763 | 942 | 0 |
-| 20 | query (GetTender, civil/public) | 2779 | 7 | 10 | 12 | 0 |
+| 1 | submit, shared tender | 8.3 | 132 | 218 | 290 | 0 |
+| 5 | submit, shared tender | 27.1 | 126 | 419 | 535 | 0 |
+| 20 | submit, shared tender | 53.4 | 337 | 715 | 861 | 0 |
+| 5 | submit, tender per worker (`--spread`) | 33.2 | 134 | 290 | 408 | 0 |
+| 20 | submit, tender per worker (`--spread`) | 42.1 | 390 | 1040 | 1374 | 0 |
+| 20 | query (GetTender, civil/public) | 2241 | 8 | 12 | 14 | 0 |
 
-Shared-tender failures are all `PHANTOM_READ_CONFLICT`: `SubmitBid` range-scans the tender's bids for the
-duplicate-commitment check, so two bidders whose bids land in the same block conflict and the later one is
-invalidated at commit (the client must resubmit). This is chaincode behaviour under contention on one tender, not
-a network fault. With one tender per worker (`--spread`) there are no conflicts, which is the platform's raw write
-throughput. Failed attempts return quickly, so the TPS of the shared rows is mostly the conflict rate.
-Single-bidder latency (~60 ms p50) is far below `BatchTimeout` (1 s): the SmartBFT orderer cut a batch as soon as the
-pending transaction arrived, so the timeout did not dominate here.
+Shared and per-worker tenders now perform alike (differences are within run-to-run noise): bidders no longer
+conflict on a shared tender.
+
+## Before PR #20 (commit ff4d5f3): contention baseline
+
+`SubmitBid` range-scanned the tender's bids, so bidders sharing a tender failed with `PHANTOM_READ_CONFLICT` when
+their bids landed in the same block. Same machine and setup, mean of 3 runs (superseded by the table above):
+
+| workers | mode | TPS | p50 | p95 | p99 | failures per run |
+|---|---|---|---|---|---|---|
+| 1 | submit, shared tender | 12.4 | 61 | 167 | 192 | 0 |
+| 5 | submit, shared tender | 7.1 | 115 | 273 | 348 | 1698 |
+| 20 | submit, shared tender | 4.0 | 235 | 485 | 714 | 5570 |
 
 ## Setup
 
@@ -32,5 +42,4 @@ pending transaction arrived, so the timeout did not dominate here.
   bids per tender) is far below capacity.
 - Tender closing = now + 2 h, so all runs were inside the bidding window; no run was shortened.
 - BFT fault timings: see the CI fault test (app/e2e/fault_test.go, logged in the integration job); not re-run here.
-
-Raw data: `runs.log` (one line per run). Per-transaction CSVs (`--out`) were not committed (14 MB; reproduce with the README).
+- Per-transaction CSVs (`--out`) are not committed (14 MB); reproduce with the README.

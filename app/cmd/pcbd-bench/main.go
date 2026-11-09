@@ -215,6 +215,26 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	sum, firstErr := summarizeSamples(samples, elapsed)
+	if *out != "" {
+		if err := writeCSV(*out, samples); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	fmt.Printf("RESULT mode=%s workers=%d spread=%t tps=%.2f p50=%dms p95=%dms p99=%dms max=%dms failures=%d\n",
+		*mode, *workers, *spread, sum.TPS, sum.P50.Milliseconds(), sum.P95.Milliseconds(), sum.P99.Milliseconds(), sum.Max.Milliseconds(), sum.Failures)
+	if firstErr != nil {
+		fmt.Fprintln(os.Stderr, "first failure:", firstErr)
+	}
+	if !healthy(len(samples), sum.Failures) {
+		fmt.Fprintln(os.Stderr, "run unhealthy: no successful transaction or more than half failed")
+		os.Exit(1)
+	}
+}
+
+// summarizeSamples splits samples into successes and failures and returns the first failure.
+func summarizeSamples(samples []sample, elapsed time.Duration) (Summary, error) {
 	var lat []time.Duration
 	fails := 0
 	var firstErr error
@@ -228,16 +248,8 @@ func main() {
 			lat = append(lat, s.lat)
 		}
 	}
-	if *out != "" {
-		if err := writeCSV(*out, samples); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	}
-	s := Summarize(lat, fails, elapsed)
-	fmt.Printf("RESULT mode=%s workers=%d tps=%.2f p50=%dms p95=%dms p99=%dms max=%dms failures=%d\n",
-		*mode, *workers, s.TPS, s.P50.Milliseconds(), s.P95.Milliseconds(), s.P99.Milliseconds(), s.Max.Milliseconds(), s.Failures)
-	if firstErr != nil {
-		fmt.Fprintln(os.Stderr, "first failure:", firstErr)
-	}
+	return Summarize(lat, fails, elapsed), firstErr
 }
+
+// healthy is false when nothing succeeded or over half failed (e.g. an auth error must not look like "TPS 0, exit 0").
+func healthy(total, failures int) bool { return total > 0 && failures*2 <= total }

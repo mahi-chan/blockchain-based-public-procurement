@@ -123,3 +123,14 @@ func TestRunBenchAndCSV(t *testing.T) {
 		t.Fatal("connect failure must be reported")
 	}
 }
+
+func TestSummarizeSamplesAndHealthy(t *testing.T) {
+	e := errors.New("denied")
+	sum, first := summarizeSamples([]sample{{lat: time.Second}, {err: e}}, time.Second)
+	if sum.Failures != 1 || sum.TPS != 1 || first != e {
+		t.Fatalf("%+v %v", sum, first)
+	}
+	if !healthy(2, 1) || healthy(0, 0) || healthy(3, 2) || healthy(2, 2) {
+		t.Fatal("healthy thresholds wrong")
+	}
+}

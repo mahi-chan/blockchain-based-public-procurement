@@ -27,10 +27,10 @@ network/network.sh down
 `RegisterBidder` errors "already registered" in `--setup` are ignored (re-runs). Bids must be placed before the
 tender's `closingAt` (2 h by default, `--closing` to change); the run is bounded by `--duration`.
 
-## Why two submit variants
+## Shared tender vs `--spread`
 
-`SubmitBid` scans every bid of the tender (duplicate-commitment check). Bidders sharing one tender therefore
-conflict (`PHANTOM_READ_CONFLICT`) whenever two of their bids land in the same block. That is correct chaincode
-behaviour, not a bench bug, but it makes "shared tender" failures a function of concurrency. `--spread` removes
-it and shows the platform's raw write throughput. `results/runs.log` holds the raw lines and
-`summary.md` the means.
+Since PR #20 `SubmitBid` checks duplicate commitments with a point read, so bidders sharing one tender no longer
+conflict. Before it (commit ff4d5f3) the check range-scanned the tender's bids and concurrent bidders failed with
+`PHANTOM_READ_CONFLICT`; that baseline is kept in `results/summary.md`. `--spread` (one tender per worker) remains
+as a control to separate tender contention from platform throughput. `results/runs.log` holds the verbatim `RESULT`
+lines (the `spread=` field says which variant) and `summary.md` the means.
