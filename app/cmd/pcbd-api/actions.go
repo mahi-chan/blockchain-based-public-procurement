@@ -317,3 +317,5 @@ func hashText(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])
 }
+
+func timeUTC(unix int64) time.Time { return time.Unix(unix, 0).UTC() }

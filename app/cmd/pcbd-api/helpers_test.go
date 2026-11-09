@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -138,7 +140,7 @@ func newTestPortal(t *testing.T) (*portal, *fakeGW, map[string]string) {
 		pw[k] = v
 	}
 	gw := newFakeGW()
-	p.gw = gw
+	p.gw, p.ipfs, p.ts = gw, newMemStore(), timescales["showcase"]
 	return p, gw, pw
 }
 
@@ -214,4 +216,40 @@ func chmod(p string, m os.FileMode) error { return os.Chmod(p, m) }
 
 func saveTestSecret(dir, tender, bidder string, price int64) error {
 	return sealed.SaveSecret(dir, sealed.Secret{TenderID: tender, BidderID: bidder, Price: price, Salt: strings.Repeat("a", 64)}, false)
+}
+
+// memStore is an in-memory IPFS.
+type memStore struct {
+	mu   sync.Mutex
+	objs map[string][]byte
+	adds int
+}
+
+func newMemStore() *memStore { return &memStore{objs: map[string][]byte{}} }
+
+func (m *memStore) Add(b []byte) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.adds++
+	sum := sha256.Sum256(b)
+	cid := "bafy" + hex.EncodeToString(sum[:])[:30]
+	m.objs[cid] = append([]byte(nil), b...)
+	return cid, nil
+}
+
+func (m *memStore) Cat(cid string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if b, ok := m.objs[cid]; ok {
+		return b, nil
+	}
+	return nil, fmt.Errorf("not found: %s", cid)
+}
+
+// act posts an action form as identity (fetching a CSRF token first) and returns the response.
+func (p *portal) act(t *testing.T, identity, path string, v url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	c := p.login(t, identity)
+	tok := csrfOf(t, getAs(t, p.handler(), "/inbox", c).Body.String())
+	return postForm(t, p.handler(), path, c, tok, v)
 }
