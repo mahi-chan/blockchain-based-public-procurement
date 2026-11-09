@@ -30,6 +30,7 @@ const notInSealMsg = "not in the seal"
 // ledger is the part of fabric.Session the commands use (faked in tests).
 type ledger interface {
 	Submit(fn string, args ...string) ([]byte, error)
+	SubmitIdempotent(fn string, args ...string) ([]byte, error)
 	SubmitWithOrgs(orgs []string, fn string, args ...string) ([]byte, error)
 	Evaluate(fn string, args ...string) ([]byte, error)
 	Close()
@@ -42,6 +43,7 @@ type blobStore interface {
 }
 
 type deps struct {
+	stdin     io.Reader
 	getenv    func(string) string
 	ipfs      func() blobStore
 	connect   func(networkDir, user string) (ledger, error)
@@ -50,6 +52,7 @@ type deps struct {
 
 func realDeps() deps {
 	return deps{
+		stdin:  os.Stdin,
 		getenv: os.Getenv,
 		ipfs: func() blobStore {
 			return ipfs.Kubo{API: os.Getenv("PCBD_IPFS_API")}
@@ -90,9 +93,10 @@ Commands:
                            Do not pass secrets (salts) through invoke: use reveal and
                            finalize-evaluation, which read them from the secret store.
   query <Fn> [args...]     evaluate a read-only function
-  commit-estimate --tender T --estimate E [--force]
-                           commit to the official estimate; saves the salt locally
-  commit-bid --tender T --price P [--package-cid C] [--force]
+  commit-estimate --tender T --estimate-file F|- [--force]
+                           commit to the official estimate; saves the salt locally. The amount is read
+                           from a 0600 file or stdin (-), never from the command line
+  commit-bid --tender T --price-file F|- [--package-cid C] [--force]
                            commit to a bid (bidder ID from the certificate); saves the salt locally
   reveal --tender T [--bidder B]
                            reveal a bid from the saved secret (RevealBid)
@@ -110,14 +114,15 @@ Commands:
                            conflict-of-interest check: prints "CONFLICT <official> <relation> <bidderID>" for each
                            committee member related to a bidder (exit 1), else "no conflicts"; refused while PUBLISHED
 
-Sealed bids and 4-of-5 threshold opening:
-  opening keygen --tender T --holders org/user,... [--threshold 4] [--out opening-shares/T] [--force]
+Sealed bids and 3-of-5 threshold opening:
+  opening keygen --tender T [--holders org/user,...] [--threshold 3] [--out opening-shares/T] [--force]
                            dealer split of a new tender opening key: public.json and one
-                           <org>-<user>.share.json per holder (0600 in a 0700 directory); no
-                           organisation may hold threshold shares; run on a neutral org's machine; needs no --as
+                           <org>-<user>.share.json per holder (0600 in a 0700 directory); default holders
+                           lged/toc1,bppa/toc-bppa,cag/toc-cag,acc/toc-acc,bcc/toc-bcc; no organisation may
+                           hold threshold-1 or more shares; run on a neutral org's machine; needs no --as
   tender doc --tender T --title S --method M --opening-pub FILE [--attach CID,...]
                            build tender.json, add it to IPFS, print docHash=<sha256> and cid=<cid>; needs no --as
-  bid seal --tender T --price P --doc-cid CID [--pub FILE] [--force]
+  bid seal --tender T --price-file F|- --doc-cid CID [--pub FILE] [--force]
                            encrypt the bid to the opening key from the tender document (its SHA-256 must
                            equal the on-chain docHash and the key the on-chain registered hash; --pub must match), add the package to IPFS, save the
                            secret; refuses to replace an existing secret without --force
@@ -129,7 +134,7 @@ Sealed bids and 4-of-5 threshold opening:
                            'invoke RegisterOpeningKey' cannot be corrected and makes the tender unbiddable
   opening partial --tender T --bidder B --share FILE
                            print this holder's partial decryption; refused unless the tender is OPENED on chain
-  opening reveal --tender T --bidder B --doc-cid CID [--pub FILE] --partials F1,F2,F3,F4 [--dry-run]
+  opening reveal --tender T --bidder B --doc-cid CID [--pub FILE] --partials F1,F2,F3 [--dry-run]
                            combine partials, decrypt, check the on-chain commitment, then RevealBid
                            (run as a TOC member); --dry-run only prints the decrypted price
 
@@ -319,13 +324,54 @@ func checkAmount(name string, v int64) error {
 	return nil
 }
 
+// readAmount reads a price or estimate from a file (mode 0600, no group/world bits) or from
+// stdin ("-"), never from argv, where it would show in `ps` and shell history.
+func (c *cli) readAmount(flagName, path string) (int64, error) {
+	if path == "" {
+		return 0, usageError(flagName + " is required: a 0600 file holding the amount, or - for stdin (amounts are not accepted on the command line)")
+	}
+	var r io.Reader
+	if path == "-" {
+		if c.d.stdin == nil {
+			return 0, usageError(flagName + " -: no standard input")
+		}
+		r = c.d.stdin
+	} else {
+		st, err := os.Stat(path)
+		if err != nil {
+			return 0, err
+		}
+		if !st.Mode().IsRegular() || st.Mode().Perm()&0o077 != 0 {
+			return 0, fmt.Errorf("%s: %s must be a regular file readable only by you (chmod 600 %s)", flagName, path, path)
+		}
+		f, err := os.Open(path) // #nosec G304 -- operator-chosen amount file; mode checked above
+		if err != nil {
+			return 0, err
+		}
+		defer f.Close()
+		r = f
+	}
+	b, err := io.ReadAll(io.LimitReader(r, 64))
+	if err != nil {
+		return 0, err
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return 0, usageError(flagName + ": the file must contain one whole number")
+	}
+	if err := checkAmount(flagName, v); err != nil {
+		return 0, err
+	}
+	return v, nil
+}
+
 func (c *cli) commitEstimate(args []string) error {
 	var tender string
-	var estimate int64
+	var estimateFile string
 	var force bool
 	if err := c.subFlags("commit-estimate", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&tender, "tender", "", "")
-		fs.Int64Var(&estimate, "estimate", 0, "")
+		fs.StringVar(&estimateFile, "estimate-file", "", "")
 		fs.BoolVar(&force, "force", false, "")
 	}); err != nil {
 		return err
@@ -333,7 +379,8 @@ func (c *cli) commitEstimate(args []string) error {
 	if tender == "" {
 		return usageError("commit-estimate: --tender is required")
 	}
-	if err := checkAmount("--estimate", estimate); err != nil {
+	estimate, err := c.readAmount("--estimate-file", estimateFile)
+	if err != nil {
 		return err
 	}
 	salt, err := sealed.NewSalt()
@@ -350,12 +397,11 @@ func (c *cli) commitEstimate(args []string) error {
 }
 
 func (c *cli) commitBid(args []string) error {
-	var tender, cid string
-	var price int64
+	var tender, cid, priceFile string
 	var force bool
 	if err := c.subFlags("commit-bid", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&tender, "tender", "", "")
-		fs.Int64Var(&price, "price", 0, "")
+		fs.StringVar(&priceFile, "price-file", "", "")
 		fs.StringVar(&cid, "package-cid", "", "")
 		fs.BoolVar(&force, "force", false, "")
 	}); err != nil {
@@ -364,7 +410,8 @@ func (c *cli) commitBid(args []string) error {
 	if tender == "" {
 		return usageError("commit-bid: --tender is required")
 	}
-	if err := checkAmount("--price", price); err != nil {
+	price, err := c.readAmount("--price-file", priceFile)
+	if err != nil {
 		return err
 	}
 	bidder, err := c.d.attribute(c.network, c.as, "bidderId")
@@ -415,9 +462,22 @@ func (c *cli) reveal(args []string) error {
 		return err
 	}
 	defer l.Close()
+	// The stored secret may belong to a different bid than the one on chain (a re-run of
+	// commit-bid --force after submitting): a reveal of it would mark the bid INVALID for good.
+	raw, err := l.Evaluate("GetBid", sec.TenderID, sec.BidderID)
+	if err != nil {
+		return err
+	}
+	var onChain chainBid
+	if err := json.Unmarshal(raw, &onChain); err != nil {
+		return fmt.Errorf("unexpected GetBid response: %w", err)
+	}
+	if onChain.Commitment != sec.Commitment {
+		return fmt.Errorf("the saved secret for %s/%s does not match the commitment on chain (%s, saved %s); refusing to reveal (it would mark the bid INVALID)", tender, bidder, onChain.Commitment, sec.Commitment)
+	}
 	// A mismatch by the bidder itself returns status INVALID without error (rule R8):
 	// that is a successful transaction, so the status is printed and the exit code is 0.
-	res, err := l.Submit("RevealBid", sec.TenderID, sec.BidderID, fmt.Sprint(sec.Price), sec.Salt)
+	res, err := l.SubmitIdempotent("RevealBid", sec.TenderID, sec.BidderID, fmt.Sprint(sec.Price), sec.Salt)
 	if err != nil {
 		return err
 	}

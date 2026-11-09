@@ -36,6 +36,8 @@ type fakeGateway struct {
 	seen      *gateway.EvaluateRequest
 	endorsed  *gateway.EndorseRequest
 	submitted bool
+	conflicts int // the first N commit statuses are MVCC_READ_CONFLICT
+	endorses  int
 }
 
 func must[T any](v T, err error) T {
@@ -58,6 +60,7 @@ func envelope(channel string, result []byte) *common.Envelope {
 
 func (f *fakeGateway) Endorse(ctx context.Context, req *gateway.EndorseRequest) (*gateway.EndorseResponse, error) {
 	f.endorsed = req
+	f.endorses++
 	if f.mode == "endorse-error" {
 		st, _ := status.New(codes.Aborted, "failed to endorse").WithDetails(&gateway.ErrorDetail{MspId: "BCCMSP", Message: "chaincode response 500, tender is closed"})
 		return nil, st.Err()
@@ -71,6 +74,14 @@ func (f *fakeGateway) Submit(ctx context.Context, req *gateway.SubmitRequest) (*
 }
 
 func (f *fakeGateway) CommitStatus(ctx context.Context, req *gateway.SignedCommitStatusRequest) (*gateway.CommitStatusResponse, error) {
+	if f.mode == "commit-hang" {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if f.conflicts > 0 {
+		f.conflicts--
+		return &gateway.CommitStatusResponse{Result: peer.TxValidationCode_MVCC_READ_CONFLICT, BlockNumber: 7}, nil
+	}
 	if f.mode == "commit-fail" {
 		return &gateway.CommitStatusResponse{Result: peer.TxValidationCode_ENDORSEMENT_POLICY_FAILURE, BlockNumber: 7}, nil
 	}
@@ -308,6 +319,62 @@ func TestSessionCloseClosesConnection(t *testing.T) {
 	s.Close()
 	if st := s.conn.GetState().String(); st != "SHUTDOWN" {
 		t.Fatalf("connection state after Close = %s", st)
+	}
+}
+
+func fastBackoff(t *testing.T) {
+	old := backoff
+	backoff = func(int) time.Duration { return time.Millisecond }
+	t.Cleanup(func() { backoff = old })
+}
+
+func TestSubmitIdempotentRetriesReadConflict(t *testing.T) {
+	fastBackoff(t)
+	fg := &fakeGateway{conflicts: 2}
+	s := connectFake(t, fg)
+	got, err := s.SubmitIdempotent("RevealBid", "T", "B001", "5", "salt")
+	if err != nil || string(got) != "REVEALED" {
+		t.Fatalf("got %q err %v", got, err)
+	}
+	if fg.endorses != 3 {
+		t.Fatalf("endorsed %d times, want 3 (re-endorsed on each attempt)", fg.endorses)
+	}
+}
+
+func TestSubmitIdempotentGivesUpAfterThreeAttempts(t *testing.T) {
+	fastBackoff(t)
+	fg := &fakeGateway{conflicts: 10}
+	s := connectFake(t, fg)
+	_, err := s.SubmitIdempotent("RevealBid", "T", "B001", "5", "salt")
+	if !readConflict(err) || fg.endorses != 3 {
+		t.Fatalf("err = %v after %d attempts", err, fg.endorses)
+	}
+	if msg := ErrorMessage(err); !strings.Contains(msg, "MVCC_READ_CONFLICT") || !strings.Contains(msg, "safe to retry") {
+		t.Fatalf("msg = %q", msg)
+	}
+}
+
+func TestPlainSubmitDoesNotRetry(t *testing.T) {
+	fastBackoff(t)
+	fg := &fakeGateway{conflicts: 1}
+	s := connectFake(t, fg)
+	if _, err := s.Submit("AmendTender", "T"); !readConflict(err) || fg.endorses != 1 {
+		t.Fatalf("err = %v after %d attempts", err, fg.endorses)
+	}
+}
+
+func TestSubmitCommitTimeoutNamesTxID(t *testing.T) {
+	netDir, ep := startFake(t, &fakeGateway{mode: "commit-hang"}, nil)
+	cfg := testConfig(netDir, ep)
+	cfg.CommitTimeout = 100 * time.Millisecond
+	s, err := ConnectConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	_, err = s.Submit("AmendTender", "T")
+	if err == nil || !strings.Contains(err.Error(), "transaction ") || !strings.Contains(ErrorMessage(err), "timed out") {
+		t.Fatalf("err = %v / %q", err, ErrorMessage(err))
 	}
 }
 

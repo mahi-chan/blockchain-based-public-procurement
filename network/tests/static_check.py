@@ -453,7 +453,9 @@ check("demo.sh uses the Phase 5 commands (keygen, tender doc, bid seal/submit, o
       all(x in dtxt for x in ["opening keygen", "tender doc", "bid seal", "bid submit", "opening partial", "opening reveal"]))
 check("demo.sh runs the dealer as a neutral org, not the PE", re.search(r"pc (bppa/registrar1|cag/auditor1) opening keygen", dtxt) is not None
       and "lged/pe1 opening keygen" not in dtxt)
-check("demo.sh uses threshold 4 and --doc-cid", "--threshold 4" in dtxt and "--doc-cid" in dtxt)
+check("demo.sh sets up the opening key (3-of-5 per D1: any --threshold given must be 3) and uses --doc-cid",
+      "opening keygen" in dtxt and "--doc-cid" in dtxt
+      and all(v == "3" for v in re.findall(r"--threshold[ =](\S+)", dtxt)))
 check("demo.sh registers the opening key and has the negative steps",
       "opening register --tender DEMO-A" in dtxt and "no opening key is registered" in dtxt
       and "differs from the opening key registered on chain" in dtxt)

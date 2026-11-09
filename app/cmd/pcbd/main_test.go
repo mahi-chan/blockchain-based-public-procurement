@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,11 +19,12 @@ type call struct {
 }
 
 type fakeLedger struct {
-	calls   []call
-	results map[string]string
-	errs    map[string]error
-	closed  bool
-	orgs    []string
+	calls      []call
+	results    map[string]string
+	errs       map[string]error
+	closed     bool
+	orgs       []string
+	idempotent []string
 }
 
 func (f *fakeLedger) rec(submit bool, fn string, args []string) ([]byte, error) {
@@ -33,6 +35,10 @@ func (f *fakeLedger) rec(submit bool, fn string, args []string) ([]byte, error) 
 	return []byte(f.results[fn]), nil
 }
 func (f *fakeLedger) Submit(fn string, args ...string) ([]byte, error) { return f.rec(true, fn, args) }
+func (f *fakeLedger) SubmitIdempotent(fn string, args ...string) ([]byte, error) {
+	f.idempotent = append(f.idempotent, fn)
+	return f.rec(true, fn, args)
+}
 func (f *fakeLedger) SubmitWithOrgs(orgs []string, fn string, args ...string) ([]byte, error) {
 	f.orgs = orgs
 	return f.rec(true, fn, args)
@@ -52,6 +58,7 @@ type harness struct {
 	store   *fakeStore
 	docCID  string // published tender document (set by the keygen test helper)
 	docHash string
+	stdin   string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -59,9 +66,31 @@ func newHarness(t *testing.T) *harness {
 		secrets: filepath.Join(t.TempDir(), "secrets"), attrs: map[string]string{"bidderId": "B001"}, env: map[string]string{}, store: newFakeStore()}
 }
 
+// amountFile writes v to a fresh 0600 file.
+func (h *harness) amountFile(v string) string {
+	p := filepath.Join(h.t.TempDir(), "amount")
+	if err := os.WriteFile(p, []byte(v+"\n"), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	return p
+}
+
+// run executes the CLI. Amounts are never accepted on argv, so for the tests' convenience
+// "--price X" / "--estimate X" are turned into a 0600 --price-file / --estimate-file here.
 func (h *harness) run(args ...string) (code int, out, errOut string) {
 	var o, e bytes.Buffer
+	var conv []string
+	for i := 0; i < len(args); i++ {
+		if (args[i] == "--price" || args[i] == "--estimate") && i+1 < len(args) {
+			conv = append(conv, args[i]+"-file", h.amountFile(args[i+1]))
+			i++
+			continue
+		}
+		conv = append(conv, args[i])
+	}
+	args = conv
 	d := deps{
+		stdin:  strings.NewReader(h.stdin),
 		getenv: func(k string) string { return h.env[k] },
 		ipfs:   func() blobStore { return h.store },
 		connect: func(networkDir, user string) (ledger, error) {
@@ -255,16 +284,96 @@ func TestRevealUsesStoredSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.ledger.results["RevealBid"] = "INVALID"
+	h.ledger.results["GetBid"] = fmt.Sprintf(`{"commitment":%q,"status":"COMMITTED"}`, sec.Commitment)
 	code, out, e := h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "reveal", "--tender", "T1")
 	if code != 0 || strings.TrimSpace(out) != "INVALID" {
 		t.Fatalf("INVALID is a successful outcome (R8): code %d out %q err %q", code, out, e)
 	}
-	c := h.ledger.calls[0]
-	if !c.submit || c.fn != "RevealBid" || strings.Join(c.args, ",") != "T1,B001,950000,"+salt {
-		t.Fatalf("call %+v", c)
+	c := h.ledger.calls[1] // GetBid first, then the reveal
+	if h.ledger.calls[0].fn != "GetBid" || !c.submit || c.fn != "RevealBid" || strings.Join(c.args, ",") != "T1,B001,950000,"+salt {
+		t.Fatalf("calls %+v", h.ledger.calls)
+	}
+	if len(h.ledger.idempotent) != 1 {
+		t.Fatal("RevealBid must be submitted as idempotent (retried on MVCC conflicts)")
 	}
 	if strings.Contains(out+e, salt) {
 		t.Fatal("salt leaked to output")
+	}
+}
+
+func TestRevealRefusesWhenChainCommitmentDiffers(t *testing.T) {
+	h := newHarness(t)
+	salt := strings.Repeat("ab", 32)
+	sec := sealed.Secret{TenderID: "T1", BidderID: "B001", Price: 950000, Salt: salt, Commitment: sealed.BidCommitment("T1", "B001", 950000, salt)}
+	if err := sealed.SaveSecret(h.secrets, sec, false); err != nil {
+		t.Fatal(err)
+	}
+	h.ledger.results["GetBid"] = `{"commitment":"` + strings.Repeat("c", 64) + `","status":"COMMITTED"}`
+	code, _, e := h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "reveal", "--tender", "T1")
+	if code != 1 || !strings.Contains(e, "does not match the commitment on chain") || len(submits(h, "RevealBid")) != 0 {
+		t.Fatalf("code %d err %q", code, e)
+	}
+	h.ledger.errs["GetBid"] = errors.New("peer down")
+	if code, _, e = h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "reveal", "--tender", "T1"); code != 1 || !strings.Contains(e, "peer down") {
+		t.Fatalf("code %d err %q", code, e)
+	}
+	delete(h.ledger.errs, "GetBid")
+	h.ledger.results["GetBid"] = "not json"
+	if code, _, e = h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "reveal", "--tender", "T1"); code != 1 || !strings.Contains(e, "unexpected GetBid") {
+		t.Fatalf("code %d err %q", code, e)
+	}
+}
+
+func TestAmountsNeverOnArgvAndFileChecks(t *testing.T) {
+	h := newHarness(t)
+	// the argv forms are gone: the real flag parser rejects them (bypass the test helper's rewrite)
+	var o, e bytes.Buffer
+	d := deps{getenv: func(string) string { return "" }, attribute: func(_, _, _ string) (string, error) { return "B001", nil }}
+	for _, a := range [][]string{
+		{"--as", "bppa/bidder1", "--secrets", h.secrets, "commit-bid", "--tender", "T1", "--price", "5"},
+		{"--as", "lged/pe1", "--secrets", h.secrets, "commit-estimate", "--tender", "T1", "--estimate", "5"},
+	} {
+		if code := run(a, &o, &e, d); code != 2 || !strings.Contains(e.String(), "flag provided but not defined") {
+			t.Fatalf("%v: code %d err %q", a, code, e.String())
+		}
+	}
+	// a missing flag, a group-readable file and a non-number are refused
+	if code, _, e := h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "commit-bid", "--tender", "T1"); code != 2 || !strings.Contains(e, "not accepted on the command line") {
+		t.Fatalf("code %d err %q", code, e)
+	}
+	loose := h.amountFile("5")
+	if err := os.Chmod(loose, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, e := h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "commit-bid", "--tender", "T1", "--price-file", loose); code != 1 || !strings.Contains(e, "chmod 600") {
+		t.Fatalf("code %d err %q", code, e)
+	}
+	if code, _, _ := h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "commit-bid", "--tender", "T1", "--price-file", h.amountFile("12x")); code != 2 {
+		t.Fatalf("non-number: code %d", code)
+	}
+	if code, _, _ := h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "commit-bid", "--tender", "T1", "--price-file", filepath.Join(t.TempDir(), "missing")); code != 1 {
+		t.Fatalf("missing file: code %d", code)
+	}
+	if code, _, _ := h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "commit-bid", "--tender", "T1", "--price-file", t.TempDir()); code != 1 {
+		t.Fatalf("directory: code %d", code)
+	}
+}
+
+func TestAmountFromStdin(t *testing.T) {
+	h := newHarness(t)
+	h.stdin = "950000\n"
+	code, out, e := h.run("--as", "bppa/bidder1", "--secrets", h.secrets, "commit-bid", "--tender", "T1", "--price-file", "-")
+	if code != 0 || len(strings.TrimSpace(out)) != 64 {
+		t.Fatalf("code %d out %q err %q", code, out, e)
+	}
+	s, err := sealed.LoadSecret(h.secrets, "T1", "B001")
+	if err != nil || s.Price != 950000 {
+		t.Fatalf("%+v %v", s, err)
+	}
+	d := deps{getenv: func(string) string { return "" }, attribute: func(_, _, _ string) (string, error) { return "B001", nil }}
+	var o, eb bytes.Buffer
+	if code := run([]string{"--as", "x/y", "--secrets", h.secrets, "commit-bid", "--tender", "T2", "--price-file", "-"}, &o, &eb, d); code != 2 {
+		t.Fatalf("nil stdin: code %d", code)
 	}
 }
 

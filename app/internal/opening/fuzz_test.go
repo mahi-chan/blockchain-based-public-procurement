@@ -11,7 +11,7 @@ import (
 
 func fuzzSeedKey(f *testing.F) (PublicKey, []Share, []byte) {
 	f.Helper()
-	pub, shares, err := Generate("T-FUZZ", holders, 4)
+	pub, shares, err := Generate("T-FUZZ", holders, 3)
 	if err != nil {
 		f.Fatal(err)
 	}
