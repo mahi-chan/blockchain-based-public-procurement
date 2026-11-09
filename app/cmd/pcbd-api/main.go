@@ -26,6 +26,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "accounts" {
+		return accountsCmd(args[1:])
+	}
 	fs := flag.NewFlagSet("pcbd-api", flag.ContinueOnError)
 	listen := fs.String("listen", "127.0.0.1:8090", "listen address")
 	public := fs.Bool("public", false, "allow a non-loopback --listen address")
