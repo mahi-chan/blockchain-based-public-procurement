@@ -28,17 +28,19 @@ Phases 1–6 built; main runs live in CI on every push: full network up (7 Smart
 
 ## In progress
 - PR #21 Phase 8 e2e scenarios (2026-11-09): live run passed locally (707 s) after the cross-peer sync fix; applying code-review fixes (closing-time margins, exact failure reasons in txFail, conflict retry, RegisterBidder errors, chain-relevant tamper check), then CI and merge. Phase 9 (PR #19) merged; flaky KeyHash test fix PR #22 awaits the user's OK to merge; Phase 10 docs PR in progress.
+- PR fix/ci-deploy-race-timeout (2026-11-09): main went red twice: deploy-cc.sh checked commit readiness on BPPA's peer before LGED's approval block reached it (now polls every approver's peer, ≤60 s); the CI template never exported INTEGRATION_TIMEOUT_MIN to go test (always 30 min; fixed in ~/dotclaude go/node/python templates + project copy; job gets +15 min), Phase 8 scenarios need >30 min on a 2-vCPU runner → 60.
 - PR #5 Phase 6 oracles + B4 (bank re-issue on amend, IBAS cursor, scheduled-amount payments, coi refuses redacted lists): CI green, security review APPROVE; code review running; then the user's OK to merge.
 - PR #12 B2 client (D1 3-of-5 defaults, reveal pre-check, read-conflict retry, price not in argv, wipe guard): gosec G404 fixed, main merged, CI running; needs review after #5 lands (demo.sh overlap).
 - PR #14 B5 CI: only secrets named in .ci/config INTEGRATION_SECRETS reach stage 5 (template in ~/dotclaude, uncommitted there). GitHub environments not used: private repos need a paid plan.
 - PR #15 D3 per-org key bootstrap (openssl per org, only public MSP parts in network/exchange/, cryptogen removed; live up/channel/enroll/deploy/smoke passed locally); needs CI + review. Known limit: CA signs with the org root (no intermediate); HSM documented, not built.
 - PR (docs/d1-opening-wording): report §4.4, plan and network README say 3-of-5 per D1; report still 15 pages.
 - PR impl/phase-8-e2e: Phase 8 scenario tests (app/e2e/scenario_*_test.go, `//go:build integration`, run inside TestLiveNetworkAndDemo after the demo, before the fault test): lifecycle, all 15 flags, roles, key-level and default policy, deadline edges, threshold opening, cert fingerprint, 5 concurrent bidders on one tender. Compile-checked only (vet); first live run is CI. Not covered: unregistered bidder (needs `enroll --bench`, not enrolled by the harness).
+- Phase 9 perf bench (branch impl/phase-9-perf, PR open): app/cmd/pcbd-bench + perf/ (live 7-orderer runs; summary.md). Finding: SubmitBid on one shared tender gets PHANTOM_READ_CONFLICT under concurrency (range scan of bids); decide whether to retry client-side or accept.
 
 ## Next
 - PR impl/phase-7-portal: pcbd-api (Phase 7) built, live-checked; start: `cd app && go run ./cmd/pcbd-api --network ../network --as civil/public` (demo.sh not changed, other PRs touch it); needs QA browser check + review.
 - Merge order: #5 → #12 (merge main, review) → #14, #15, docs PR
-- Phases 7–10 (dashboard, more e2e tests, full Phase 9 bench, remaining doc fixes below)
+- Phases 7–8, 10 (dashboard, more e2e tests, remaining doc fixes below)
 - You: report submission (name / student ID / teacher name, check .docx ≤15 pages, zip chaincode/, send email)
 
 ## Open questions
