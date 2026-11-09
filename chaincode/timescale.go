@@ -1,4 +1,4 @@
-//go:build !demotime
+//go:build !demotime && !showcasetime
 
 package main
 
@@ -13,3 +13,6 @@ const RevealWindow = 3 * SecondsPerDay
 
 // demoBuild is true only in the demotime build, which main refuses to start without PCBD_ALLOW_DEMOTIME=1.
 const demoBuild = false
+
+// showcaseBuild is true only in the showcasetime build, which main refuses to start without PCBD_ALLOW_SHOWCASETIME=1.
+const showcaseBuild = false

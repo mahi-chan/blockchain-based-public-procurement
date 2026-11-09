@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build, package, install, approve and commit the procurechain chaincode (CCaaS, mutual TLS).
-#   usage: deploy-cc.sh [demo|real]     demo = image built with -tags demotime (1 day = 5 s); default real
+#   usage: deploy-cc.sh [demo|showcase|real]     demo = -tags demotime (1 day = 5 s); showcase = -tags showcasetime (1 day = 20 s); default real
 # Idempotent: TLS material and the package are created once (untracked, under organizations/ and
 # channel-artifacts/); installs, approvals and the commit are skipped when already done; the CCaaS container is
 # (re)started with the current package IDs every time.
@@ -10,7 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib.sh"
 
 MODE="${1:-real}"
-case "$MODE" in demo | real) ;; *) die "usage: deploy-cc.sh [demo|real]" ;; esac
+case "$MODE" in demo | showcase | real) ;; *) die "usage: deploy-cc.sh [demo|showcase|real]" ;; esac
 check_docker
 need_tools
 check_fabric_bins peer
@@ -36,6 +36,7 @@ if ! docker image inspect "$IMG_TAG" >/dev/null 2>&1; then
   info "building image $IMG_TAG"
   build_args=()
   [ "$MODE" = demo ] && build_args=(--build-arg GO_TAGS=demotime)
+  [ "$MODE" = showcase ] && build_args=(--target showcase)
   docker build ${build_args[@]+"${build_args[@]}"} -t "$IMG_TAG" "$CC_SRC" >/dev/null
 fi
 docker tag "$IMG_TAG" "procurechain-ccaas:$MODE"
@@ -132,9 +133,9 @@ if [ -n "$COMMITTED_JSON" ]; then
       die "queryapproved failed for ${ORG_MSP[$k]} at committed sequence $COMMITTED_SEQ: $out"
     C_PKG[$k]=$(jq -r '.source.Type.LocalPackage.package_id // empty' <<<"$out")
     [ -n "${C_PKG[$k]}" ] || die "${ORG_MSP[$k]} has no approved package for committed sequence $COMMITTED_SEQ; cannot tell demo from real: $out"
-    # a demo (accelerated time) image must never replace a real one on a live channel
-    if [ "$MODE" = demo ] && [[ "${C_PKG[$k]}" == "${CC_NAME}_"*_real_* ]]; then
-      die "refusing to deploy a DEMO image: ${ORG_MSP[$k]} approved a REAL build at sequence $COMMITTED_SEQ (${C_PKG[$k]}). Deploy 'real', or run './network.sh down' to start a demo network."
+    # a demo or showcase (accelerated time) image must never replace a real one on a live channel
+    if [ "$MODE" != real ] && [[ "${C_PKG[$k]}" == "${CC_NAME}_"*_real_* ]]; then
+      die "refusing to deploy a $MODE image: ${ORG_MSP[$k]} approved a REAL build at sequence $COMMITTED_SEQ (${C_PKG[$k]}). Deploy 'real', or run './network.sh down' to start a demo network."
     fi
   done
   c_pkg="${C_PKG[bppa]}"
@@ -161,7 +162,9 @@ for k in "${PEER_ORGS[@]}"; do
 done
 allow_demotime=""
 [ "$MODE" = demo ] && allow_demotime=1
-CC_IMAGE="procurechain-ccaas:$MODE" PCBD_ALLOW_DEMOTIME="$allow_demotime" CC_USER="$(id -u):$(id -g)" compose compose-cc.yaml up -d >/dev/null # compose recreates only containers whose package ID (env) or image changed
+allow_showcasetime=""
+[ "$MODE" = showcase ] && allow_showcasetime=1
+CC_IMAGE="procurechain-ccaas:$MODE" PCBD_ALLOW_DEMOTIME="$allow_demotime" PCBD_ALLOW_SHOWCASETIME="$allow_showcasetime" CC_USER="$(id -u):$(id -g)" compose compose-cc.yaml up -d >/dev/null # compose recreates only containers whose package ID (env) or image changed
 
 # ---- 6. approve and commit ----------------------------------------------------------------------------------------
 # Every peer org that serves queries or endorses must approve the definition (a peer refuses to run a chaincode its org

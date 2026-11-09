@@ -69,11 +69,14 @@ func readEnvFile(getenv func(string) string, name string) ([]byte, error) {
 	return b, nil
 }
 
-// checkBuild refuses to start a demotime build (1 day = 5 s, shortened deadlines) unless the operator
-// opted in with PCBD_ALLOW_DEMOTIME=1, so a demo image can never be deployed to production by accident.
+// checkBuild refuses to start a demotime (1 day = 5 s) or showcasetime (1 day = 20 s) build unless the operator
+// opted in with PCBD_ALLOW_DEMOTIME=1 / PCBD_ALLOW_SHOWCASETIME=1, so a demo image can never be deployed to production by accident.
 func checkBuild(getenv func(string) string) error {
 	if demoBuild && getenv("PCBD_ALLOW_DEMOTIME") != "1" {
 		return fmt.Errorf("this is a demotime build (1 rule day = 5 s, shortened deadlines) and must not run on a real network: set PCBD_ALLOW_DEMOTIME=1 to run the demo, or deploy the production image")
+	}
+	if showcaseBuild && getenv("PCBD_ALLOW_SHOWCASETIME") != "1" {
+		return fmt.Errorf("this is a showcasetime build (1 rule day = 20 s, shortened deadlines) and must not run on a real network: set PCBD_ALLOW_SHOWCASETIME=1 to run the showcase, or deploy the production image")
 	}
 	return nil
 }

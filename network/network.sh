@@ -12,7 +12,7 @@ Usage: ./network.sh <command>
   up        crypto material + genesis block, then start 8 Fabric CAs, 7 orderers, 6 peers, CouchDB, Kubo (IPFS)
   channel   join 7 orderers (osnadmin) and 6 peers to channel '$CHANNEL', verify discovery
   enroll    register and enroll the users of users.csv at the org CAs   [--bench N]
-  deploy    build the CCaaS image, package, install, approve and commit the chaincode   [demo]
+  deploy    build the CCaaS image, package, install, approve and commit the chaincode   [demo|showcase|real]
   smoke     peer-CLI smoke test: 19 checks incl. key-level endorsement enforcement
   reenroll  renew enrollment certificates at the org CA   [org/user]   (all users of users.csv when omitted)
   backup    archive crypto material, secrets and volumes   <dir>   (nodes must be stopped; PCBD_BACKUP_HOT=1 to override)

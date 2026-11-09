@@ -1,4 +1,4 @@
-//go:build !demotime
+//go:build !demotime && !showcasetime
 
 package main
 

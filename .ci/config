@@ -1,7 +1,7 @@
 # Read by the CI template (parsed, not sourced).
 # Total statement coverage per Go module (go tool cover -func). Measured 2026-11-08: chaincode 84.5%, app 86.6%.
 COVERAGE_MIN=84
-EXTRA_BUILD_TAGS=demotime
+EXTRA_BUILD_TAGS=demotime showcasetime
 # e2e measured 6.5 min on a 16-core workstation (images cached); allow for 2 vCPU, image pulls and the Go build.
 # 2026-11-09: with the Phase 8 scenarios the tests took 13 min locally and >30 min on a 2-vCPU runner with -race.
 INTEGRATION_TIMEOUT_MIN=60
