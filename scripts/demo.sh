@@ -265,6 +265,13 @@ case "$again" in
   *"secret already exists"*) echo "    ok: second bid seal refused: $again" ;;
   *) die "unexpected message from the second bid seal: $again" ;;
 esac
+
+say "Before opening, a non-oversight identity cannot read a bid (bidder identities stay confidential)"
+if peek=$(pc civil/public query GetBid DEMO-A B001 2>&1); then die "civil/public read a bid before opening: $peek"; fi
+case "$peek" in
+  *"confidential until it is opened"*) echo "    ok: $peek" ;;
+  *) die "unexpected message reading a bid before opening: $peek" ;;
+esac
 say "Bangladesh Bank oracle attests bid security for B001-B003 (ES256 JWS, then RecordBidSecurity as bb/bank1); B004 and B005 have none"
 for id in B001 B002 B003; do
   bank_post /guarantees "{\"tenderID\":\"DEMO-A\",\"bidderID\":\"$id\",\"amount\":10000,\"validUntil\":$((CLOSE_A + 121 * D))}"
@@ -275,7 +282,8 @@ for id in B001 B002 B003; do
   g_chain=$(jq -r .chainRef <<<"$BANK_BODY")
   echo "    bank oracle: $g_ref bid security for $id $g_status"
   expect "$g_status" "VALID" "bank oracle transaction status for $id"
-  expect "$(jq -r .securityRef <<<"$(pc civil/public query GetBid DEMO-A "$id")")" "$g_chain" "$id security reference on chain equals the oracle's reference"
+  # Bids are confidential until OPENED: read as an oversight identity (CAG auditor).
+  expect "$(jq -r .securityRef <<<"$(pc cag/auditor1 query GetBid DEMO-A "$id")")" "$g_chain" "$id security reference on chain equals the oracle's reference"
   expect "$g_chain" "$g_ref.$(sha "$g_jws")" "$id on-chain reference is the serial plus the SHA-256 of the JWS (no document on chain)"
   expect "$(b64url_dec "$(cut -d. -f1 <<<"$g_jws")")" '{"alg":"ES256","kid":"bank-es256-1"}' "$id attestation header"
   expect "$(b64url_dec "$(cut -d. -f2 <<<"$g_jws")" | jq -r '[.iss, .tenderID, .bidderID, (.exp - .iat | tostring)] | join(" ")')" "BankOracleMSP DEMO-A $id 600" "$id attestation claims"
