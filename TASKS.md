@@ -38,6 +38,7 @@ live network with scripts/demo.sh, e2e tests, the BFT fault test and the load ch
 ## In progress
 - PR #21 impl/phase-8-e2e: Phase 8 scenario tests on the live network. Needs CI green, then review and merge.
 - docs/phase-10 PR (this branch): needs review and merge.
+- Merged PR #24 (2026-11-09): deploy-cc.sh waits until every approver's peer sees all approvals before commit (main had gone red on that race); CI template now passes INTEGRATION_TIMEOUT_MIN to the tests (was always 30 min), project set to 60.
 
 ## Next
 - Merge PR #21, then this docs PR (user says "ship"; both on main through PRs only).
