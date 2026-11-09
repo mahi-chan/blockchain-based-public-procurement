@@ -10,3 +10,9 @@ tbody tr{cursor:pointer}tbody tr:hover{background:#f3f8f5}
 .bad{color:#fff;background:#c33;padding:.3rem .6rem;border-radius:4px}
 input{padding:.3rem;margin:0 .5rem .5rem 0}
 footer{color:#555;font-size:.85rem;border-top:1px solid #ddd;margin-top:2rem}
+/* phones: 64-hex commitments and the tender table must not widen the page */
+#bids li,dd{overflow-wrap:anywhere}
+label{display:inline-block;max-width:100%}
+input{max-width:100%;box-sizing:border-box}
+#vc{width:100%}
+@media (max-width:600px){table{display:block;overflow-x:auto}}
