@@ -31,7 +31,6 @@ func (f *fakeLedger) Evaluate(fn string, args ...string) ([]byte, error) {
 	return nil, errors.New("not found: " + k)
 }
 
-const redactedBids = `[{"docType":"bid","tenderID":"T1","commitment":"c1","status":"COMMITTED"}]`
 const leakyBids = `[{"tenderID":"T1","bidderID":"B001","commitment":"c1","price":5,"status":"COMMITTED"},{"bidderID":"B002","commitment":"c2","status":"COMMITTED"},{"bidderID":"B003","commitment":"c3","status":"COMMITTED"}]`
 
 func newH(f *fakeLedger) *api {
