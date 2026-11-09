@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/hyperledger/fabric-protos-go-apiv2/common"
+	"google.golang.org/protobuf/proto"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -43,11 +45,15 @@ func newEnv(t *testing.T, root string) *env {
 	return e
 }
 
-func (e *env) as(t *testing.T, user string) *fabric.Session {
+func (e *env) as(t *testing.T, user string) *fabric.Session { return e.session(t, user, "") }
+
+// session returns the cached session of user on the chaincode (empty: the default procurechain).
+func (e *env) session(t *testing.T, user, chaincode string) *fabric.Session {
 	t.Helper()
+	key := user + "|" + chaincode
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if s, ok := e.sess[user]; ok {
+	if s, ok := e.sess[key]; ok {
 		return s
 	}
 	cfg, err := fabric.ConfigFromEnv(func(string) string { return "" })
@@ -55,11 +61,14 @@ func (e *env) as(t *testing.T, user string) *fabric.Session {
 		t.Fatal(err)
 	}
 	cfg.NetworkDir, cfg.User = filepath.Join(e.root, "network"), user
+	if chaincode != "" {
+		cfg.Chaincode = chaincode
+	}
 	s, err := fabric.ConnectConfig(cfg)
 	if err != nil {
 		t.Fatalf("connect as %s: %v", user, err)
 	}
-	e.sess[user] = s
+	e.sess[key] = s
 	return s
 }
 
@@ -71,6 +80,7 @@ func (e *env) tx(t *testing.T, user, fn string, args ...string) string {
 	if err != nil {
 		t.Fatalf("%s as %s %v: %s", fn, user, args, fabric.ErrorMessage(err))
 	}
+	e.sync(t, user)
 	return string(out)
 }
 
@@ -79,6 +89,47 @@ func (e *env) txFail(t *testing.T, want, user, fn string, args ...string) {
 	t.Helper()
 	_, err := e.as(t, user).Submit(fn, args...)
 	mustFail(t, err, want, fn)
+}
+
+// peerUsers is the org admin of every organisation that runs a peer (its gateway is that org's own peer). Channel
+// Readers are limited to peers and admins (D2), so qscc answers admins only.
+var peerUsers = []string{"bppa/Admin", "bcc/Admin", "cag/Admin", "acc/Admin", "civil/Admin", "lged/Admin"}
+
+// height is the ledger height of the identity's gateway peer (qscc GetChainInfo).
+func (e *env) height(t *testing.T, user string) uint64 {
+	t.Helper()
+	out, err := e.session(t, user, "qscc").Evaluate("GetChainInfo", "procurement")
+	if err != nil {
+		t.Fatalf("qscc GetChainInfo as %s: %s", user, fabric.ErrorMessage(err))
+	}
+	var info common.BlockchainInfo
+	if err := proto.Unmarshal(out, &info); err != nil {
+		t.Fatal(err)
+	}
+	return info.Height
+}
+
+// sync waits until every peer has committed the block of the transaction user just submitted. A submit returns when
+// the submitter's own gateway peer has the block; the next actor may go through another org's peer, which lags by a
+// moment (scripts/demo.sh await_status has the same wait). Orgs without a peer (bb, finance) use BPPA's.
+func (e *env) sync(t *testing.T, user string) {
+	t.Helper()
+	org, _, _ := fabric.ParseIdentity(user)
+	own := peerUsers[0]
+	for _, u := range peerUsers {
+		if strings.HasPrefix(u, org.Key+"/") {
+			own = u
+		}
+	}
+	want := e.height(t, own)
+	eventually(t, "peers reach block height "+strconv.FormatUint(want, 10), func() error {
+		for _, u := range peerUsers {
+			if h := e.height(t, u); h < want {
+				return fmt.Errorf("%s peer is at height %d", u, h)
+			}
+		}
+		return nil
+	})
 }
 
 func mustFail(t *testing.T, err error, substr, what string) {
@@ -401,7 +452,7 @@ func (e *env) toAwarded(t *testing.T, td *tend, milestones []int64, bs ...*bidr)
 func (e *env) toContracted(t *testing.T, td *tend, milestones []int64, bs ...*bidr) tenderView {
 	t.Helper()
 	v := e.toAwarded(t, td, milestones, bs...)
-	if _, err := e.as(t, "bb/bank1").SubmitWithOrgs([]string{"lged", "bppa", "cag"}, "RecordPerformanceSecurity", td.id, "PS-"+td.id, "10000"); err != nil {
+	if err := e.perfSecurity(t, td, "PS-"+td.id); err != nil {
 		t.Fatalf("RecordPerformanceSecurity: %s", fabric.ErrorMessage(err))
 	}
 	e.waitTender(t, td.id, "CONTRACTED")
@@ -425,4 +476,15 @@ func (e *env) pay(t *testing.T, td *tend, n int) {
 // threeBidders returns bids 900000, 1000000 and 1050000 against an estimate of 1000000: no price flag.
 func threeBidders() []*bidr {
 	return []*bidr{newBidr("bppa/bidder1", 900000, true, true), newBidr("bppa/bidder2", 1000000, true, true), newBidr("bppa/bidder3", 1050000, true, true)}
+}
+
+// perfSecurity is the bank's RecordPerformanceSecurity; it writes the AWARD key, so the endorsers are named (as the
+// bank oracle does in the demo): PE, BPPA and CAG. It returns the error so a test can expect a late refusal.
+func (e *env) perfSecurity(t *testing.T, td *tend, ref string) error {
+	t.Helper()
+	_, err := e.as(t, "bb/bank1").SubmitWithOrgs([]string{"lged", "bppa", "cag"}, "RecordPerformanceSecurity", td.id, ref, "10000")
+	if err == nil {
+		e.sync(t, "bb/bank1")
+	}
+	return err
 }

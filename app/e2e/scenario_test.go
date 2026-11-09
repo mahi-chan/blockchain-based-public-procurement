@@ -127,7 +127,7 @@ func testLifecycleToPaid(t *testing.T, e *env) {
 	waitPast(v.StandstillEndsAt)
 	e.tx(t, "civil/public", "FinalizeAward", td.id)
 	e.waitTender(t, td.id, "AWARDED")
-	if _, err := e.as(t, "bb/bank1").SubmitWithOrgs([]string{"lged", "bppa", "cag"}, "RecordPerformanceSecurity", td.id, "PS-"+td.id, "90000"); err != nil {
+	if err := e.perfSecurity(t, td, "PS-"+td.id); err != nil {
 		t.Fatalf("RecordPerformanceSecurity: %s", fabric.ErrorMessage(err))
 	}
 	e.waitTender(t, td.id, "CONTRACTED")
@@ -295,7 +295,7 @@ func testAwardLapsed(t *testing.T, e *env) {
 	td := e.publish(t, "lapsed", 2, 1000000, closeBids)
 	v := e.toAwarded(t, td, []int64{900000}, newBidr("bppa/bidder1", 900000, true, true), newBidr("bppa/bidder2", 1000000, true, true))
 	waitPast(v.AwardedAt + 28*day)
-	_, err := e.as(t, "bb/bank1").SubmitWithOrgs([]string{"lged", "bppa", "cag"}, "RecordPerformanceSecurity", td.id, "PS-LATE", "90000")
+	err := e.perfSecurity(t, td, "PS-LATE")
 	mustFail(t, err, "deadline passed", "late RecordPerformanceSecurity")
 	e.tx(t, "civil/public", "FlagAwardLapsed", td.id)
 	e.waitFlag(t, td.id, "AWARD_LAPSED", "B001")
@@ -356,6 +356,7 @@ func testKeyLevelPolicy(t *testing.T, e *env) {
 	if err := amend("lged", "bppa", "cag"); err != nil {
 		t.Fatalf("amend with PE, BPPA and CAG: %s", fabric.ErrorMessage(err))
 	}
+	e.sync(t, "lged/pe1")
 	eventually(t, "version 2", func() error {
 		if v := e.tender(t, td.id); v.Version != 2 {
 			return errString("version " + strconv.Itoa(v.Version))
@@ -503,6 +504,7 @@ func testConcurrentBidders(t *testing.T, e *env) {
 		}()
 	}
 	wg.Wait()
+	e.sync(t, "bppa/bidder1")
 	for i, err := range errs {
 		if err != nil {
 			t.Errorf("%s: concurrent SubmitBid failed: %s", bs[i].id, fabric.ErrorMessage(err))
