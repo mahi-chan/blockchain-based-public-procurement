@@ -17,6 +17,21 @@ go build -buildvcs=false -tags demotime ./...   # accelerated demo time scale, s
 go test -buildvcs=false ./... -cover       # never with -tags demotime
 ```
 
+### Deploy
+
+The chaincode runs on the single-host Fabric 3.1.5 network in `network/` (details in `network/README.md`):
+
+```sh
+network/network.sh up            # crypto, CAs, orderers, peers, CouchDB, IPFS
+network/network.sh channel       # join channel `procurement`
+network/network.sh enroll        # users of network/users.csv, with role attributes
+network/network.sh deploy demo   # CCaaS image with 1 day = 5 s; omit `demo` for the production time scale
+network/network.sh smoke         # peer-CLI checks, including key-level policy enforcement
+```
+
+Chaincode-as-a-service runs in one container per peer organisation, with mutual TLS. The chaincode-level policy is
+BPPA AND BCC. The key-level policies in the next section are enforced by the real peers, and the smoke test checks them.
+
 Module path `procurechain`, package `main`. Contract name `ProcureContract`.
 Tests use an in-memory fake stub and fake client identity (`fakes_test.go`), no Fabric network.
 
