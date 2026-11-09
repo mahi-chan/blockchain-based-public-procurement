@@ -8,6 +8,7 @@ import (
 func TestRegisterOpeningKeyRules(t *testing.T) {
 	e := newEnv(t)
 	e.register("B1")
+	e.registerPE(peMSP)
 	e.ok(e.cc.PublishTender(e.pe(t0), "T1", "x", "OTM", hx("d"), EstimateCommitment("T1", estimate, e.estSalt()), secAmt, 2, closingOf(), openingOf()))
 	k := hx("key")
 	// only a BPPA registrar
@@ -39,6 +40,7 @@ func TestRegisterOpeningKeyRules(t *testing.T) {
 
 func TestOpeningKeyOnlyWhilePublished(t *testing.T) {
 	e := newEnv(t)
+	e.registerPE(peMSP)
 	e.ok(e.cc.PublishTender(e.pe(t0), "T2", "x", "OTM", hx("d"), EstimateCommitment("T2", estimate, e.estSalt()), secAmt, 2, closingOf(), openingOf()))
 	e.close("T2") // no bids: FAILED
 	e.fail(e.cc.RegisterOpeningKey(e.registrar(closingOf()), "T2", hx("late")), "PUBLISHED")
@@ -47,6 +49,7 @@ func TestOpeningKeyOnlyWhilePublished(t *testing.T) {
 func TestSubmitBidNeedsRegisteredOpeningKey(t *testing.T) {
 	e := newEnv(t)
 	e.register("B1")
+	e.registerPE(peMSP)
 	e.ok(e.cc.PublishTender(e.pe(t0), "T1", "x", "OTM", hx("d"), EstimateCommitment("T1", estimate, e.estSalt()), secAmt, 2, closingOf(), openingOf()))
 	c := BidCommitment("T1", "B1", 5, hx("s"))
 	e.fail(e.cc.SubmitBid(e.bidder(t0+day, "B1"), "T1", c, "cid"), "no opening key is registered")

@@ -69,8 +69,20 @@ func readEnvFile(getenv func(string) string, name string) ([]byte, error) {
 	return b, nil
 }
 
+// checkBuild refuses to start a demotime build (1 day = 5 s, shortened deadlines) unless the operator
+// opted in with PCBD_ALLOW_DEMOTIME=1, so a demo image can never be deployed to production by accident.
+func checkBuild(getenv func(string) string) error {
+	if demoBuild && getenv("PCBD_ALLOW_DEMOTIME") != "1" {
+		return fmt.Errorf("this is a demotime build (1 rule day = 5 s, shortened deadlines) and must not run on a real network: set PCBD_ALLOW_DEMOTIME=1 to run the demo, or deploy the production image")
+	}
+	return nil
+}
+
 // run builds the chaincode and serves it either as a CCaaS server or the classic way.
 func run(getenv func(string) string) error {
+	if err := checkBuild(getenv); err != nil {
+		return err
+	}
 	cc, err := contractapi.NewChaincode(&ProcureContract{})
 	if err != nil {
 		return fmt.Errorf("error creating ProcureChain-BD chaincode: %w", err)

@@ -15,6 +15,8 @@ const (
 	MSPBPPA    = "BPPAMSP"
 	MSPCAG     = "CAGMSP" // Comptroller and Auditor General: co-endorses complaints and awards
 	MSPACC     = "ACCMSP" // Anti-Corruption Commission: alternative award witness to CAG
+	MSPBCC     = "BCCMSP" // opening-committee org (fifth opening-key holder)
+	MSPCivil   = "CivilMSP"
 	MSPBank    = "BankOracleMSP"
 	MSPFinance = "FinanceMSP"
 )
@@ -99,11 +101,14 @@ const (
 	FlagPriceCluster       = "PRICE_CLUSTER"
 	FlagAwardLapsed        = "AWARD_LAPSED"
 	FlagLatePayment        = "LATE_PAYMENT"
+	FlagTenderExpired      = "TENDER_EXPIRED"
+	FlagComplaintOverdue   = "COMPLAINT_OVERDUE"
 )
 
 // Event names (one per transaction).
 const (
 	EvtBidderRegistered            = "BidderRegistered"
+	EvtBidderCertUpdated           = "BidderCertUpdated"
 	EvtTenderPublished             = "TenderPublished"
 	EvtOpeningKeyRegistered        = "OpeningKeyRegistered"
 	EvtTenderAmended               = "TenderAmended"
@@ -124,14 +129,17 @@ const (
 	EvtMilestoneApprovalRecorded   = "MilestoneApprovalRecorded"
 	EvtPaymentRequested            = "PaymentRequested"
 	EvtPaymentRecorded             = "PaymentRecorded"
+	EvtProcuringEntityRegistered   = "ProcuringEntityRegistered"
+	EvtProcuringEntityRevoked      = "ProcuringEntityRevoked"
+	EvtTenderExpired               = "TenderExpired"
+	EvtComplaintOverdue            = "ComplaintOverdue"
 )
 
 // Rule constants. All values are illustrative; configure per Public Procurement Rules.
 const (
 	LateAmendmentWindow            = 7 * SecondsPerDay // amendment closer than this to ClosingAt is "late"
 	MinExtensionAfterLateAmendment = 7 * SecondsPerDay // a late amendment must leave at least this long
-	OpeningQuorum                  = 3                 // distinct TOC members needed to open
-	RevealWindow                   = 3 * SecondsPerDay // after OpeningAt before unrevealed bids are invalidated
+	OpeningQuorum                  = 3                 // distinct MSPs needed to open (at most one is the PE, one must be BPPA or CAG)
 	StandstillPeriod               = 7 * SecondsPerDay
 	AbnormallyLowPct               = int64(20) // price < estimate * (100-20)%
 	AboveEstimatePct               = int64(10) // price > estimate * (100+10)%
@@ -140,7 +148,14 @@ const (
 	BidSecurityMinValidity         = 120 * SecondsPerDay // after ClosingAt
 	PerformanceSecurityDeadline    = 28 * SecondsPerDay  // after award
 	PaymentDeadline                = 30 * SecondsPerDay  // after milestone approval
-	MilestoneApprovals             = 2                   // distinct roles among ENGINEER, MONITOR, PE_OFFICIAL
+	MilestoneApprovals             = 2                   // ENGINEER (PE MSP) and MONITOR (CivilMSP)
+	TenderExpiry                   = 30 * SecondsPerDay  // after OpeningAt: a PUBLISHED/CLOSED/OPENED tender may be expired
+	ComplaintDeadline              = 14 * SecondsPerDay  // after filing: an unresolved complaint is flagged overdue
+	MaxMilestones                  = 50
+	SchemaVersion                  = 1 // stored on every record; a higher value is refused on read
+
+	// MaxHorizon bounds client-supplied timestamps to now+10 years (fixed seconds, independent of the demo time scale).
+	MaxHorizon = int64(10 * 365 * 86400)
 
 	// MaxAmount bounds prices/estimates so that x*110 can never overflow int64.
 	MaxAmount = int64(1_000_000_000_000_000)
@@ -182,6 +197,7 @@ type Tender struct {
 	Version            int         `json:"version"`
 	Amendments         []Amendment `json:"amendments"`
 	OpeningApprovals   []string    `json:"openingApprovals"`
+	OpeningMSPs        []string    `json:"openingMSPs"` // sorted distinct MSPs that approved
 	WinnerBidderID     string      `json:"winnerBidderID"`
 	WinningPrice       int64       `json:"winningPrice"`
 	NonResponsive      []string    `json:"nonResponsive"`
@@ -190,6 +206,7 @@ type Tender struct {
 	AwardedAt          int64       `json:"awardedAt"`
 	ContractedAt       int64       `json:"contractedAt"`
 	PerformanceSecRef  string      `json:"performanceSecurityRef"`
+	Milestones         []int64     `json:"milestones"`     // payment schedule fixed by FinalizeEvaluation (from AWARD)
 	Cycle              int         `json:"-" metadata:"-"` // evaluation round from AWARD; internal, not part of the JSON view or the contract schema
 }
 
@@ -205,6 +222,7 @@ type Award struct {
 	NonResponsive     []string `json:"nonResponsive"`
 	WinnerBidderID    string   `json:"winnerBidderID"`
 	WinningPrice      int64    `json:"winningPrice"`
+	Milestones        []int64  `json:"milestones"` // amount per milestone; count = len, set by the TEC chair at FinalizeEvaluation
 	StandstillEndsAt  int64    `json:"standstillEndsAt"`
 	AwardedAt         int64    `json:"awardedAt"`
 	ContractedAt      int64    `json:"contractedAt"`
@@ -213,14 +231,24 @@ type Award struct {
 
 // Bidder is a registered bidder.
 type Bidder struct {
-	DocType         string `json:"docType"`
-	BidderID        string `json:"bidderID"`
-	RegNoHash       string `json:"regNoHash"`
-	CertFingerprint string `json:"certFingerprint"`
-	Status          string `json:"status"`
-	DebarredUntil   int64  `json:"debarredUntil"`
-	DebarOrderRef   string `json:"debarOrderRef"`
-	RegisteredAt    int64  `json:"registeredAt"`
+	DocType         string       `json:"docType"`
+	BidderID        string       `json:"bidderID"`
+	RegNoHash       string       `json:"regNoHash"`
+	CertFingerprint string       `json:"certFingerprint"`
+	Status          string       `json:"status"`
+	DebarredUntil   int64        `json:"debarredUntil"`
+	DebarOrderRef   string       `json:"debarOrderRef"`
+	RegisteredAt    int64        `json:"registeredAt"`
+	CertHistory     []CertChange `json:"certHistory"` // append-only record of UpdateBidderCert calls
+}
+
+// CertChange is one entry of a bidder's certificate history.
+type CertChange struct {
+	OldFingerprint string `json:"oldFingerprint"`
+	NewFingerprint string `json:"newFingerprint"`
+	At             int64  `json:"at"`
+	By             string `json:"by"`
+	ReasonHash     string `json:"reasonHash"`
 }
 
 // Bid is a sealed (committed) bid; Price is zero until revealed.
@@ -280,6 +308,7 @@ type Milestone struct {
 	TenderID      string   `json:"tenderID"`
 	N             int      `json:"n"`
 	EvidenceHash  string   `json:"evidenceHash"`
+	Amount        int64    `json:"amount"` // scheduled amount of this milestone
 	Status        string   `json:"status"`
 	ApprovalRoles []string `json:"approvalRoles"` // sorted
 	Approvers     []string `json:"approvers"`     // client IDs, sorted
@@ -305,4 +334,20 @@ type OpeningKey struct {
 	SHA256       string `json:"sha256"`
 	RegisteredBy string `json:"registeredBy"`
 	RegisteredAt int64  `json:"registeredAt"`
+}
+
+// ProcuringEntity is an entry of the BPPA-managed allow-list of MSPs that may publish tenders.
+type ProcuringEntity struct {
+	DocType   string `json:"docType"`
+	MSPID     string `json:"mspID"`
+	Active    bool   `json:"active"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+// Expiry marks a tender that nobody advanced past its deadline; loadTender then reports it FAILED.
+type Expiry struct {
+	DocType    string `json:"docType"`
+	TenderID   string `json:"tenderID"`
+	FromStatus string `json:"fromStatus"`
+	ExpiredAt  int64  `json:"expiredAt"`
 }

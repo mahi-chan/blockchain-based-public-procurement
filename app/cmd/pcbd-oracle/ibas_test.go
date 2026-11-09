@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -108,12 +109,20 @@ func reqEvent(tender string, n int, block uint64) event {
 
 type fakeMilestones struct {
 	*fakeLedger
-	status map[string]string // "tender/n" -> status
+	status   map[string]string // "tender/n" -> status
+	schedule string            // GetTender JSON; default: three milestones
 }
 
 func (m *fakeMilestones) Evaluate(fn string, args ...string) ([]byte, error) {
 	m.mu.Lock()
 	m.calls = append(m.calls, call{nil, "?" + fn, args})
+	if fn == "GetTender" {
+		m.mu.Unlock()
+		if m.schedule != "" {
+			return []byte(m.schedule), nil
+		}
+		return []byte(`{"milestones":[1000,2000,3000]}`), nil
+	}
 	st, ok := m.status[args[0]+"/"+args[1]]
 	m.mu.Unlock()
 	if !ok {
@@ -534,4 +543,39 @@ func TestIbasDeadLettersPoisonEventAndContinues(t *testing.T) {
 	o4 := testIbas(t, m, &fakeSource{}, &log4)
 	o4.dlDir = o.dlDir
 	runUntil(t, o4, func() bool { return strings.Contains(log4.String(), "cannot read dead-letter") })
+}
+
+func TestIbasSignsTheScheduledAmountAndRefusesOutsideTheSchedule(t *testing.T) {
+	m := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/2": "APPROVED", "A/4": "APPROVED"}}
+	src := &fakeSource{streams: [][]event{{reqEvent("A", 4, 1), reqEvent("A", 2, 2)}}} // 4 is not in the 3-entry schedule
+	var log lockedBuf
+	o := testIbas(t, m, src, &log)
+	runUntil(t, o, func() bool { return len(payments(m.fakeLedger)) == 1 })
+	if !strings.Contains(log.String(), "REFUSED to pay A milestone 4") {
+		t.Errorf("no refusal logged:\n%s", log.String())
+	}
+	ps := payments(m.fakeLedger)
+	if len(ps) != 1 || ps[0].args[1] != "2" {
+		t.Fatalf("payments %v", ps)
+	}
+	entries, _ := filepath.Glob(filepath.Join(filepath.Dir(o.attDir), "attestations", "ibas-*.jws"))
+	if len(entries) != 1 {
+		t.Fatalf("%d advice files", len(entries))
+	}
+	raw, _ := os.ReadFile(entries[0])
+	parts := strings.Split(string(raw), ".")
+	claims, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	if !strings.Contains(string(claims), `"amount":2000`) {
+		t.Fatalf("advice claims %s lack the scheduled amount 2000", claims)
+	}
+}
+
+func TestIbasRefusesZeroScheduledAmount(t *testing.T) {
+	m := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/1": "APPROVED"}, schedule: `{"milestones":[0]}`}
+	src := &fakeSource{streams: [][]event{{reqEvent("A", 1, 1)}}}
+	var log lockedBuf
+	runUntil(t, testIbas(t, m, src, &log), func() bool { return strings.Contains(log.String(), "REFUSED") })
+	if len(payments(m.fakeLedger)) != 0 {
+		t.Fatal("paid a zero-amount milestone")
+	}
 }

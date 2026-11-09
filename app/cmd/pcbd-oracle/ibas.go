@@ -268,11 +268,20 @@ func (i *ibas) handle(ctx context.Context, ev event) error {
 			return nil
 		}
 		if ref == "" {
+			amount, err := i.scheduledAmount(p.TenderID, p.N)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if amount <= 0 {
+				i.out("ibas: REFUSED to pay %s milestone %s: the on-chain schedule has no positive amount for it", p.TenderID, n)
+				return nil
+			}
 			i.sleep(ctx, i.delay)
 			if ctx.Err() != nil {
 				return nil
 			}
-			if ref, err = i.signAdvice(p.TenderID, p.N, ms.EvidenceHash); err != nil {
+			if ref, err = i.signAdvice(p.TenderID, p.N, ms.EvidenceHash, amount); err != nil {
 				i.out("ibas: cannot sign the payment advice for %s milestone %s: %v", p.TenderID, n, err)
 				return nil
 			}
@@ -294,6 +303,25 @@ func (i *ibas) handle(ctx context.Context, ev event) error {
 	return &eventFailure{Key: key, Tender: p.TenderID, N: p.N, Err: lastErr}
 }
 
+// scheduledAmount reads the milestone's amount from the tender's payment schedule on the ledger; 0
+// means n is outside the schedule. The advice carries exactly this amount.
+func (i *ibas) scheduledAmount(tender string, n int) (int64, error) {
+	res, err := i.l.Evaluate("GetTender", tender)
+	if err != nil {
+		return 0, fmt.Errorf("cannot read tender %s: %w", tender, err)
+	}
+	var t struct {
+		Milestones []int64 `json:"milestones"`
+	}
+	if err := json.Unmarshal(res, &t); err != nil {
+		return 0, fmt.Errorf("unexpected GetTender response: %w", err)
+	}
+	if n < 1 || n > len(t.Milestones) {
+		return 0, nil
+	}
+	return t.Milestones[n-1], nil
+}
+
 func (i *ibas) markHandled(key string) {
 	i.mu.Lock()
 	i.handed[key] = true
@@ -302,7 +330,7 @@ func (i *ibas) markHandled(key string) {
 
 // signAdvice signs the payment advice (tender, milestone, evidence hash) as an ES256 JWS, stores it
 // and returns the on-chain reference "IBAS-<tender>-<n>.<sha256 of the JWS>".
-func (i *ibas) signAdvice(tender string, n int, evidenceHash string) (string, error) {
+func (i *ibas) signAdvice(tender string, n int, evidenceHash string, amount int64) (string, error) {
 	jti, err := jws.NewJti()
 	if err != nil {
 		return "", err
@@ -311,7 +339,7 @@ func (i *ibas) signAdvice(tender string, n int, evidenceHash string) (string, er
 	iat := i.now().Unix()
 	token, err := jws.Sign(i.key, jws.IBASKid, jws.Attestation{
 		Claims:   jws.Claims{Iss: jws.IBASIssuer, Sub: serial, Iat: iat, Exp: iat + jws.Lifetime, Jti: jti},
-		TenderID: tender, N: n, EvidenceHash: evidenceHash,
+		TenderID: tender, N: n, EvidenceHash: evidenceHash, Amount: amount,
 	})
 	if err != nil {
 		return "", err
