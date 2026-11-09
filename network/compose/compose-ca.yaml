@@ -1,4 +1,4 @@
-# One Fabric CA server per organisation. Each signs with the organisation's cryptogen CA key pair, so
+# One Fabric CA server per organisation. Each signs with the organisation's org-bootstrap CA key pair, so
 # issued certificates chain to the MSP root in the channel config. TLS is on; the server certificate
 # is issued by the same organisation's TLS CA (see scripts/crypto.sh). Bootstrap admin passwords come
 # from .env.local (generated, untracked).

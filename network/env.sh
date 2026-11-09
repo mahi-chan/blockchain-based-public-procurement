@@ -32,8 +32,9 @@ fi
 export CHANNEL=procurement
 export CC_NAME=procurechain
 export DOMAIN_SUFFIX=pcbd.bd
-export ORG_DIR="$NETWORK_DIR/organizations"
+export ORG_DIR="${ORG_DIR:-$NETWORK_DIR/organizations}"
 export ARTIFACTS_DIR="$NETWORK_DIR/channel-artifacts"
+export EXCHANGE_DIR="${EXCHANGE_DIR:-$NETWORK_DIR/exchange}"
 export ENV_LOCAL="$NETWORK_DIR/.env.local"
 
 # org keys (order = plan tables)

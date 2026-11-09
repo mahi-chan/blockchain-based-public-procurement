@@ -26,10 +26,10 @@ EOF
 cmd_up() {
   check_docker
   need_tools
-  check_fabric_bins cryptogen configtxgen
+  check_fabric_bins configtxgen
   ensure_env_local
   ensure_docker_network
-  "$SCRIPT_DIR/scripts/crypto.sh" # CAs must start after crypto: they sign with the cryptogen CA keys
+  "$SCRIPT_DIR/scripts/crypto.sh" # CAs must start after crypto: they sign with the org-bootstrap CA keys
   info "starting Fabric CA servers"
   compose compose-ca.yaml up -d --wait --wait-timeout 180
   info "starting orderers, peers, CouchDB"
@@ -92,7 +92,7 @@ cmd_down() {
     return 0
   fi
   info "removing generated material"
-  rm -rf "$ORG_DIR" "$ARTIFACTS_DIR" "$ENV_LOCAL"
+  rm -rf "$ORG_DIR" "$EXCHANGE_DIR" "$ARTIFACTS_DIR" "$ENV_LOCAL"
   info "down complete"
 }
 

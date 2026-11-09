@@ -6,7 +6,7 @@ bound to 127.0.0.1. Design and port/identity tables: `docs/IMPLEMENTATION_PLAN.m
 ## Prerequisites
 
 - Docker access for your user (`sudo usermod -aG docker $USER`, log in again), Docker Compose v2.
-- Fabric 3.1.5 binaries (`peer configtxgen cryptogen osnadmin discover`) and Fabric CA 1.5.22 `fabric-ca-client`
+- Fabric 3.1.5 binaries (`peer configtxgen osnadmin discover`) and Fabric CA 1.5.22 `fabric-ca-client`
   in `~/fabric/fabric-samples/bin` (override with `FABRIC_SAMPLES=...`) or on `PATH`. `jq`, `openssl`.
 - Peer config for the CLI: `$FABRIC_SAMPLES/config/core.yaml` (set by `setPeerEnv`).
 
@@ -129,7 +129,7 @@ default image in `compose-cc.yaml`. The CCaaS CA keys are deleted after signing;
   certificate; new key, same attributes, checked before the MSP is swapped). Reenroll does NOT revoke the old
   certificate (no revocation by design): it stays valid until it expires. For BIDDER users the command then calls
   `UpdateBidderCert` as `bppa/registrar1` (the fingerprint is bound on chain); if that fails (chaincode not deployed,
-  or the bidder has a committed bid on an open tender) it prints the exact call a BPPA registrar must make. cryptogen node/TLS/Admin certificates (10 years) and the CCaaS certificates
+  or the bidder has a committed bid on an open tender) it prints the exact call a BPPA registrar must make. org-bootstrap node/TLS/Admin certificates (10 years) and the CCaaS certificates
   have no reenroll path: re-issue and restart the node.
 - Operations endpoints (`:9443`, not published) require a client certificate from the node's TLS CA (orderers: any
   orderer TLS CA); the compose healthchecks only test the port.
@@ -155,13 +155,20 @@ channel Readers, which gate block delivery at the orderers and the qscc/event/Ch
 bank oracles (FinanceMSP, BankOracleMSP) are unaffected. Residual: members of the other orgs (for example LGED, as
 PE) can still read blocks; hiding bid identities from them relies on the chaincode-side restrictions.
 
-## D3 (per-org bootstrap): not done in this batch
+## Per-org key bootstrap and production deployment
 
-`crypto.sh` still generates all 15 orgs with one cryptogen run on one host, so that host holds every org's CA key.
-Planned design: `scripts/org-bootstrap.sh <org>` run by each org on its own host creates the org root CA, the TLS CA
-and its node/admin identities (openssl or fabric-ca), keeps private keys local (HSM through PKCS#11 in the node
-`BCCSP` section), and writes only the public MSP (`cacerts`, `tlscacerts`, `config.yaml`, orderer consenter certs)
-to an exchange directory. `configtx.yaml` already reads only `msp/` and the consenter certificates, so it can read
-that directory unchanged; the single-host demo loops over all orgs. Open work: the CA servers currently sign with the
-cryptogen CA key (needs an intermediate per org), and enrollment of peers/orderers from the org's own CA.
+`scripts/org-bootstrap.sh <org>` replaces cryptogen. Each org runs it on its own host: openssl (ECDSA P-256, SHA-256)
+creates the org's signing root CA and TLS root CA (peer org, plus the `ord-<org>` orderer org for the seven orderer
+orgs), its peer/orderer node identity, Admin and the Fabric CA server TLS cert, in the cryptogen directory layout
+under `organizations/` (private keys mode 600, never leave the host). The CA server signs with that root CA key.
+Only public material goes to `exchange/<org>/`: `msp/` (cacerts, tlscacerts, `config.yaml` NodeOUs), the CA and TLS CA
+certs, and the orderer consenter certs. The script fails if a private key or a non-chaining cert is found there.
 
+- Single-host demo: `crypto.sh` runs the script for all 15 orgs, builds the orderer TLS CA bundle from `exchange/`
+  and runs `configtxgen`. `configtx.yaml` reads only `exchange/<org>/...`.
+- Production: each org sends its `exchange/<org>/` to the operator who runs `configtxgen` (any one party; it holds no
+  secrets) and every orderer org starts its node from its own `organizations/` tree. `exchange/` is gitignored.
+- HSM (production path, not built): keep the CA, node and Admin keys in an HSM and set the Fabric BCCSP `PKCS11`
+  provider on peers, orderers and the CA server; `org-bootstrap.sh` would then request a CSR from the HSM key
+  instead of calling `openssl genpkey`.
+- Not done: an offline root with an intermediate per org (the CA server uses the org root CA key directly).
