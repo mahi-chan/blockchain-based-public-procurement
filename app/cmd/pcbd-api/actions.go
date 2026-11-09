@@ -11,11 +11,46 @@ import (
 	"time"
 	"unicode/utf8"
 
+	gwpb "github.com/hyperledger/fabric-protos-go-apiv2/gateway"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"pcbd/internal/fabric"
 )
+
+// notCommitted reports whether err proves the transaction is not on the ledger: the commit was refused, or the
+// endorsing peers' chaincode rejected it. Any other failure (orderer trouble, timeouts, a down gateway) leaves the
+// outcome unknown, and callers must then keep whatever they would need to finish or check the transaction later.
+func notCommitted(err error) bool {
+	var cf *fabric.CommitFailure
+	if errors.As(err, &cf) {
+		return true
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	switch st.Code() {
+	case codes.InvalidArgument, codes.FailedPrecondition:
+		return true
+	case codes.Aborted:
+		for _, d := range st.Details() {
+			if ed, ok := d.(*gwpb.ErrorDetail); ok && strings.Contains(ed.GetMessage(), "chaincode response") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasChaincodeDetail(st *status.Status) bool {
+	for _, d := range st.Details() {
+		if ed, ok := d.(*gwpb.ErrorDetail); ok && ed.GetMessage() != "" {
+			return true
+		}
+	}
+	return false
+}
 
 type errKind int
 
@@ -36,8 +71,15 @@ func classify(err error) (string, errKind) {
 	}
 	if st, ok := status.FromError(err); ok {
 		switch st.Code() {
-		case codes.Aborted, codes.Unknown, codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound:
+		case codes.Aborted, codes.InvalidArgument, codes.FailedPrecondition:
 			return fabric.ErrorMessage(err), errChaincode
+		case codes.Unknown, codes.NotFound:
+			// the chaincode's own text travels in the status details; without it the message may carry gateway
+			// internals (peer addresses), so the user gets a plain sentence and the server log has the rest
+			if hasChaincodeDetail(st) {
+				return fabric.ErrorMessage(err), errChaincode
+			}
+			return "The ledger refused the request.", errChaincode
 		}
 	}
 	return "", errUnavailable
@@ -204,18 +246,19 @@ func (p *portal) actionPost(w http.ResponseWriter, r *http.Request, u *user) {
 		return
 	}
 	if err != nil {
+		code, msg := http.StatusServiceUnavailable, unavailableMsg
 		var se *statusError
 		if errors.As(err, &se) {
-			p.renderAction(w, r, u, se.Code, a, id, sub, fields, in, []fieldError{{"", se.Msg}})
-			return
+			code, msg = se.Code, se.Msg
+		} else if m, kind := classify(err); kind == errChaincode {
+			code, msg = http.StatusUnprocessableEntity, m
 		}
-		msg, kind := classify(err)
-		if kind == errChaincode {
-			p.renderAction(w, r, u, http.StatusUnprocessableEntity, a, id, sub, fields, in, []fieldError{{"", msg}})
-			return
+		log.Printf("action %s as %s failed (%d): %s", a.Name, u.entry.Identity, code, fabric.ErrorMessage(err))
+		errs := []fieldError{{"", msg}}
+		for _, t := range c.Txs { // steps that committed before the failure must not vanish from the screen
+			errs = append(errs, fieldError{"", "Already recorded before the problem: " + t.Label + " (transaction " + t.TxID + ")"})
 		}
-		log.Printf("action %s as %s: %s", a.Name, u.entry.Identity, fabric.ErrorMessage(err))
-		p.renderAction(w, r, u, http.StatusServiceUnavailable, a, id, sub, fields, in, []fieldError{{"", unavailableMsg}})
+		p.renderAction(w, r, u, code, a, id, sub, fields, in, errs)
 		return
 	}
 	if c.Signer == "" {
@@ -268,7 +311,7 @@ func (p *portal) donePage(w http.ResponseWriter, r *http.Request, u *user) {
 
 type healthProbe interface {
 	orderersUp() (up, total int)
-	peerHeights() []peerHeight
+	peerHeights(fresh bool) []peerHeight // fresh bypasses the cache: awaitPeers must see the current heights
 }
 
 type peerHeight struct {
@@ -291,7 +334,7 @@ func (p *portal) awaitPeers(block uint64) {
 	deadline := p.now().Add(peerWait)
 	for p.now().Before(deadline) {
 		synced := true
-		for _, h := range p.health.peerHeights() {
+		for _, h := range p.health.peerHeights(true) {
 			if h.OK && h.Height <= block {
 				synced = false
 			}

@@ -86,7 +86,7 @@ func TestChaincodeRefusalShownVerbatim(t *testing.T) {
 	p, who := actPortal(t)
 	msg := "bids of tender T1 are confidential until it is opened"
 	testRun = func(in form) (confirmation, []fieldError, error) {
-		return confirmation{}, nil, status.Error(codes.Unknown, msg)
+		return confirmation{}, nil, ccErr(msg)
 	}
 	code, b, _, _ := doAct(t, p, who, "/act/test/T1", url.Values{"price": {"5"}}, true)
 	if code != 422 || !strings.Contains(b, msg) {
@@ -203,12 +203,16 @@ func TestParseAmount(t *testing.T) {
 type fakeHealth struct {
 	heights []peerHeight
 	polls   int
+	stale   int // calls that did not ask for fresh heights
 	onPoll  func(n int)
 }
 
 func (f *fakeHealth) orderersUp() (int, int) { return 7, 7 }
-func (f *fakeHealth) peerHeights() []peerHeight {
+func (f *fakeHealth) peerHeights(fresh bool) []peerHeight {
 	f.polls++
+	if !fresh {
+		f.stale++
+	}
 	if f.onPoll != nil {
 		f.onPoll(f.polls)
 	}
@@ -240,6 +244,9 @@ func TestAwaitPeersReturnsWhenSyncedAndSkipsDownPeers(t *testing.T) {
 	}
 	p.health = h
 	p.awaitPeers(9)
+	if h.stale != 0 {
+		t.Fatal("awaitPeers must read fresh heights, not the cache")
+	}
 	if h.polls != 3 || clk.t.Sub(time.Unix(0, 0)) != 2*peerPoll {
 		t.Fatal(h.polls, clk.t)
 	}

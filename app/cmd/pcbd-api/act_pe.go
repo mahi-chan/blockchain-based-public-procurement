@@ -214,13 +214,20 @@ func runPublish(p *portal, u *user, _, _ string, in form) (confirmation, []field
 	sum := sha256.Sum256(doc)
 	closing := now + int64(period)*p.ts.Day + 30
 	openAt := closing + p.ts.Day
-	t, err := p.tx(u, "PublishTender", "PublishTender", id, in["title"], in["method"], hex.EncodeToString(sum[:]), commit,
-		strconv.FormatInt(security, 10), strconv.Itoa(minBidders), strconv.FormatInt(closing, 10), strconv.FormatInt(openAt, 10))
-	if err != nil {
+	// Meta first: once the transaction may have committed, the tender must stay usable. Only a definite refusal rolls back.
+	if err := p.st.writeJSON("tenders/"+id+".json", tenderMeta{DocCID: cid, KeyHash: keyHash, Title: in["title"], Method: in["method"]}); err != nil {
 		cleanup()
 		return confirmation{}, nil, err
 	}
-	if err := p.st.writeJSON("tenders/"+id+".json", tenderMeta{DocCID: cid, KeyHash: keyHash, Title: in["title"], Method: in["method"]}); err != nil {
+	t, err := p.tx(u, "PublishTender", "PublishTender", id, in["title"], in["method"], hex.EncodeToString(sum[:]), commit,
+		strconv.FormatInt(security, 10), strconv.Itoa(minBidders), strconv.FormatInt(closing, 10), strconv.FormatInt(openAt, 10))
+	if err != nil {
+		if notCommitted(err) { // refused: nothing is on chain; an unknown outcome keeps the shares
+			cleanup()
+			if mp, e := p.st.path("tenders", id+".json"); e == nil {
+				_ = os.Remove(mp)
+			}
+		}
 		return confirmation{}, nil, err
 	}
 	return confirmation{Action: "Tender published", TenderID: id, Txs: []txRef{t}, Notes: []string{

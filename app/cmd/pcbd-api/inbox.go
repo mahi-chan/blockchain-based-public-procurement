@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"pcbd/internal/fabric"
 )
@@ -228,7 +230,8 @@ func itoa(n int) string { return strconv.Itoa(n) }
 func (p *portal) readAs(u *user, v any, fn string, args ...string) bool {
 	b, err := p.gw.Evaluate(u.entry.Identity, fn, args...)
 	if err != nil {
-		if _, kind := classify(err); kind == errUnavailable { // a chaincode refusal is routine; only an outage is worth a log line
+		if _, kind := classify(err); kind == errUnavailable { // a chaincode refusal is routine ("nothing to show"); an outage is not
+			u.down.Store(true)
 			log.Printf("read %s as %s: %s", fn, u.entry.Identity, fabric.ErrorMessage(err))
 		}
 		return false
@@ -320,8 +323,8 @@ func (p *portal) factsFor(u *user, t tenderState) facts {
 		if t.Status == "CONTRACTED" {
 			f.Milestones = map[int]milestoneView{}
 			for n := 1; n <= len(t.Milestones); n++ {
-				var m milestoneView
-				if p.readAs(u, &m, "GetMilestone", id, itoa(n)) {
+				m := milestoneView{Status: "PENDING"} // the chaincode creates the record at the first approval; before that it answers "not found"
+				if p.readAs(u, &m, "GetMilestone", id, itoa(n)) || !u.down.Load() {
 					f.Milestones[n] = m
 				}
 			}
@@ -362,7 +365,13 @@ func (a *api) audit(id string) []auditEvent {
 	return nil
 }
 
-const inboxLimit = 50
+const (
+	inboxLimit           = 20
+	inboxReaders         = 4
+	inboxDeadlineDefault = 8 * time.Second
+)
+
+var inboxDeadline = inboxDeadlineDefault // a var so tests can shorten it
 
 type inboxData struct {
 	Waiting, Optional, Upcoming []task
@@ -385,12 +394,37 @@ func (p *portal) inboxPage(w http.ResponseWriter, r *http.Request, u *user) {
 	if len(ids) > inboxLimit {
 		ids = ids[:inboxLimit]
 	}
-	for _, id := range ids {
-		t, ok := p.getTender(u, id)
-		if !ok {
-			continue
-		}
-		collect(tasksFor(u.entry, ownMSP(u.entry.Identity), t, p.factsFor(u, t), now, p.ts))
+	// Read the tenders concurrently (a few at a time) and give the whole page a deadline, so one unhealthy peer cannot stall it.
+	results := make([][]task, len(ids))
+	sem := make(chan struct{}, inboxReaders)
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if u.down.Load() { // the ledger is down: stop piling up reads
+				return
+			}
+			if t, ok := p.getTender(u, id); ok {
+				results[i] = tasksFor(u.entry, ownMSP(u.entry.Identity), t, p.factsFor(u, t), now, p.ts)
+			}
+		}()
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(inboxDeadline):
+		u.down.Store(true)
+	}
+	if u.down.Load() {
+		p.fail(w, r, u, http.StatusServiceUnavailable, "Service temporarily unavailable", unavailableMsg)
+		return
+	}
+	for _, ts := range results {
+		collect(ts)
 	}
 	var d inboxData
 	for _, t := range all {
@@ -434,6 +468,10 @@ func (p *portal) tenderPage(w http.ResponseWriter, r *http.Request, u *user) {
 		return
 	}
 	t, ok := p.getTender(u, id)
+	if !ok && u.down.Load() {
+		p.fail(w, r, u, http.StatusServiceUnavailable, "Service temporarily unavailable", unavailableMsg)
+		return
+	}
 	if !ok {
 		p.fail(w, r, u, http.StatusNotFound, "Tender not found", "There is no tender "+id+" that your account can see.")
 		return
@@ -457,6 +495,10 @@ func (p *portal) tenderPage(w http.ResponseWriter, r *http.Request, u *user) {
 		}
 	}
 	d.Tasks = tasksFor(u.entry, ownMSP(u.entry.Identity), t, p.factsFor(u, t), p.now().Unix(), p.ts)
+	if u.down.Load() {
+		p.fail(w, r, u, http.StatusServiceUnavailable, "Service temporarily unavailable", unavailableMsg)
+		return
+	}
 	p.render(w, r, http.StatusOK, "tender", page{Title: t.Title + " (" + id + ")", User: u, Data: d})
 }
 

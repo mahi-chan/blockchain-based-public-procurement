@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -63,20 +64,37 @@ func init() {
 			return confirmation{Action: "Complaint " + cid + " " + strings.ToLower(in["decision"]), TenderID: id, Txs: []txRef{t}}, nil, nil
 		}})
 	registerAction(&action{Name: "milestone", Title: "Approve a milestone", Roles: []string{roleEngineer, roleMonitor},
-		Intro: "Payment of the milestone is released once the engineer and the civil monitor have both approved.",
-		Fields: func(p *portal, u *user, id, sub string) ([]field, form) {
-			return []field{{Name: "evidence", Label: "Evidence of completion", Kind: "textarea", Max: 2000, Required: true, Hint: "For example: site visit report reference. Only its hash is recorded."}}, nil
+		Intro: "Payment of the milestone is released once the engineer and the civil monitor have both approved, on the same evidence.",
+		Fields: func(p *portal, u *user, id, n string) ([]field, form) {
+			if ev, ok := p.milestoneEvidence(id, n); ok {
+				return []field{{Name: "recorded", Label: "Evidence recorded by the first approver", Kind: "info", Hint: ev}}, nil
+			}
+			return []field{{Name: "evidence", Label: "Evidence of completion", Kind: "textarea", Max: 2000, Required: true, Hint: "For example: site visit report reference. Only its hash is recorded; the second approver confirms the same evidence."}}, nil
 		},
 		Run: func(p *portal, u *user, id, n string, in form) (confirmation, []fieldError, error) {
 			if _, ok := atoiIn(n, 1, 1000); !ok {
 				return confirmation{}, nil, &statusError{http.StatusBadRequest, "That milestone number is not valid."}
 			}
-			t, err := p.tx(u, "ApproveMilestone", "ApproveMilestone", id, n, hashText(in["evidence"]))
+			ev, stored := p.milestoneEvidence(id, n)
+			if !stored {
+				ev = in["evidence"]
+			}
+			t, err := p.tx(u, "ApproveMilestone", "ApproveMilestone", id, n, hashText(ev))
 			if err != nil {
 				return confirmation{}, nil, err
 			}
+			if !stored { // the chaincode demands the same evidence hash from both approvers
+				if err := p.st.writeFile("milestones/"+id+"/"+n+".txt", []byte(ev)); err != nil {
+					log.Printf("store milestone evidence: %v", err)
+				}
+			}
 			return confirmation{Action: "Milestone " + n + " approved", TenderID: id, Txs: []txRef{t}, Notes: []string{"IBAS pays automatically once both approvals are recorded."}}, nil, nil
 		}})
+}
+
+func (p *portal) milestoneEvidence(id, n string) (string, bool) {
+	b, err := os.ReadFile(filepath.Join(p.st.root, "milestones", id, n+".txt")) // #nosec G304 -- id and n passed validID
+	return string(b), err == nil
 }
 
 // simulatedIDs are the bidder IDs of the simulated competitors; only their bids are revealed by the portal.
@@ -146,18 +164,18 @@ func runShare(p *portal, u *user, id, _ string, _ form) (confirmation, []fieldEr
 		}
 		cb, pkg, err := procure.FetchPackage(ev, st, id, b.BidderID)
 		if err != nil {
-			return confirmation{}, nil, userFacing(err)
+			return c, nil, userFacing(err)
 		}
 		k, err := hex.DecodeString(pkg.K)
 		if err != nil {
-			return confirmation{}, nil, fmt.Errorf("package point K is not hex: %w", err)
+			return c, nil, fmt.Errorf("package point K is not hex: %w", err)
 		}
 		part, err := opening.PartialDecrypt(share, k)
 		if err != nil {
-			return confirmation{}, nil, err
+			return c, nil, err
 		}
 		if err := p.st.writeJSON("partials/"+id+"/"+b.BidderID+"/"+username(ident)+".json", part); err != nil {
-			return confirmation{}, nil, err
+			return c, nil, err
 		}
 		parts := p.storedPartials(id, b.BidderID)
 		if !sim[b.BidderID] {
@@ -170,18 +188,18 @@ func runShare(p *portal, u *user, id, _ string, _ form) (confirmation, []fieldEr
 		}
 		s, _, err := opening.CombineVerified(key, k, parts, func(s []byte) bool { _, e := sealed.DecryptWithS(pkg, s); return e == nil })
 		if err != nil {
-			return confirmation{}, nil, &statusError{http.StatusUnprocessableEntity, "The shares for " + b.BidderID + " do not open its bid: " + err.Error()}
+			return c, nil, &statusError{http.StatusUnprocessableEntity, "The shares for " + b.BidderID + " do not open its bid: " + err.Error()}
 		}
 		plain, err := sealed.DecryptWithS(pkg, s)
 		if err != nil {
-			return confirmation{}, nil, &statusError{http.StatusUnprocessableEntity, "The bid of " + b.BidderID + " cannot be decrypted: " + err.Error()}
+			return c, nil, &statusError{http.StatusUnprocessableEntity, "The bid of " + b.BidderID + " cannot be decrypted: " + err.Error()}
 		}
 		if sealed.BidCommitment(plain.TenderID, plain.BidderID, plain.Price, plain.Salt) != cb.Commitment {
-			return confirmation{}, nil, &statusError{http.StatusUnprocessableEntity, "The decrypted bid of " + b.BidderID + " does not match its on-chain commitment; not revealing."}
+			return c, nil, &statusError{http.StatusUnprocessableEntity, "The decrypted bid of " + b.BidderID + " does not match its on-chain commitment; not revealing."}
 		}
 		r, err := p.gw.Submit(ident, "RevealBid", id, b.BidderID, strconv.FormatInt(plain.Price, 10), plain.Salt)
 		if err != nil {
-			return confirmation{}, nil, err
+			return c, nil, err
 		}
 		c.Txs = append(c.Txs, txRef{"RevealBid " + b.BidderID, r.TxID, r.Block})
 		c.Notes = append(c.Notes, b.BidderID+" revealed: "+strings.Trim(strings.TrimSpace(string(r.Payload)), `"`))

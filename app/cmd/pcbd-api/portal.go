@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -16,6 +17,7 @@ type user struct {
 	entry  rosterEntry
 	sessID string
 	sess   *webSession
+	down   atomic.Bool // set when a read failed because the ledger is unreachable (not refused)
 }
 
 // Methods used by templates (html/template cannot read unexported fields).

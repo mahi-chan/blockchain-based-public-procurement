@@ -103,7 +103,7 @@ func TestBidInvalidPriceAndRefusedSubmitAllowsRetry(t *testing.T) {
 			t.Errorf("%q: %d", bad, rec.Code)
 		}
 	}
-	p.gw = failingFn{gw, "SubmitBid", status.Error(codes.Unknown, "bidding is closed")}
+	p.gw = failingFn{gw, "SubmitBid", ccErr("bidding is closed")}
 	if rec := p.act(t, "bppa/bidder1", "/act/bid/"+id, url.Values{"price": {"5"}}); rec.Code != 422 {
 		t.Fatal(rec.Code)
 	}

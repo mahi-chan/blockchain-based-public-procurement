@@ -5,9 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 var showcase = timescales["showcase"]
@@ -158,8 +155,7 @@ func (s *spyGW) Evaluate(identity, fn string, args ...string) ([]byte, error) {
 func TestReadRefusalMeansNothingToShow(t *testing.T) {
 	p, gw := inboxPortal(t)
 	gw.data["bppa/bidder1|GetTender|T1"] = tenderJSON
-	gw.errs["bppa/bidder1|GetBid|T1|B001"] = status.Error(codes.Unknown, "confidential")
-	gw.errs["bppa/bidder1|GetOpeningKey|T1"] = status.Error(codes.Unavailable, "dial tcp 10.1.1.1:7051")
+	gw.errs["bppa/bidder1|GetBid|T1|B001"] = ccErr("confidential")
 	rec := getAs(t, p.handler(), "/inbox", p.login(t, "bppa/bidder1"))
 	b := rec.Body.String()
 	if rec.Code != 200 || strings.Contains(b, "Ask your bank") || strings.Contains(b, "error-summary") || strings.Contains(b, "10.1.1.1") {
@@ -186,10 +182,10 @@ func TestTenderPageShowsOnlyWhatChaincodeReturns(t *testing.T) {
 	if b := getAs(t, p.handler(), "/tenders/T1", p.login(t, "bppa/bidder1")).Body.String(); !strings.Contains(b, "900000") {
 		t.Fatal("own price missing")
 	}
-	// a refusal of GetTender is "not found", not an error page with detail
+	// an unreachable ledger is a 503 notice without detail
 	gw.errs["bppa/bidder2|GetTender|T1"] = errors.New("rpc error: dial 10.1.1.1")
 	rec = getAs(t, p.handler(), "/tenders/T1", p.login(t, "bppa/bidder2"))
-	if rec.Code != 404 || strings.Contains(rec.Body.String(), "10.1.1.1") {
+	if rec.Code != 503 || strings.Contains(rec.Body.String(), "10.1.1.1") { // an outage, not "not found"
 		t.Fatal(rec.Code)
 	}
 }

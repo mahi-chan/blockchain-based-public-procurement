@@ -15,6 +15,10 @@ import (
 	"testing"
 	"time"
 
+	gwpb "github.com/hyperledger/fabric-protos-go-apiv2/gateway"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"pcbd/internal/fabric"
 	"pcbd/internal/ipfs"
 	"pcbd/internal/sealed"
@@ -53,7 +57,7 @@ func (f *fakeGW) Evaluate(identity, fn string, args ...string) ([]byte, error) {
 	if v, ok := f.data[k]; ok {
 		return []byte(v), nil
 	}
-	return nil, fmt.Errorf("not found: %s", k)
+	return nil, status.Error(codes.Unknown, "not found: "+k) // a chaincode-level miss, not an outage
 }
 
 func (f *fakeGW) Submit(identity, fn string, args ...string) (fabric.TxResult, error) {
@@ -64,6 +68,10 @@ func (f *fakeGW) Submit(identity, fn string, args ...string) (fabric.TxResult, e
 		return fabric.TxResult{}, err
 	}
 	f.n++
+	if fn == "SubmitBid" && len(args) == 3 { // the chain now holds the bid
+		bidder, _ := f.attrs[identity+"|bidderId"]
+		f.data[gwKey(identity, "GetBid", []string{args[0], bidder})] = `{"bidderID":"` + bidder + `","status":"COMMITTED","commitment":"` + args[1] + `"}`
+	}
 	return fabric.TxResult{Payload: []byte(f.data[gwKey(identity, fn, args)]), TxID: fmt.Sprintf("%064x", f.n), Block: uint64(f.n)}, nil
 }
 
@@ -282,3 +290,9 @@ func (f *fakeBank) Performance(tender string, amount int64) (bankReceipt, error)
 }
 
 var _ bankAPI = (*fakeBank)(nil)
+
+// ccErr is a chaincode refusal as the gateway delivers it: Aborted with the endorsing peer's message in the details.
+func ccErr(msg string) error {
+	st, _ := status.New(codes.Aborted, "failed to endorse").WithDetails(&gwpb.ErrorDetail{MspId: "LGEDMSP", Message: "chaincode response 500, " + msg})
+	return st.Err()
+}

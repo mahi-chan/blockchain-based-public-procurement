@@ -12,9 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"pcbd/internal/opening"
 	"pcbd/internal/procure"
 )
@@ -125,7 +122,7 @@ func TestPublishValidatesInput(t *testing.T) {
 func TestPublishRefusedByChaincodeLeavesNoMeta(t *testing.T) {
 	p, gw, _ := newTestPortal(t)
 	// every PublishTender fails: key them by the generic error map via a wrapper
-	p.gw = failingGW{gw, status.Error(codes.Unknown, "LGEDMSP is not a registered procuring entity")}
+	p.gw = failingGW{gw, ccErr("LGEDMSP is not a registered procuring entity")}
 	rec := p.act(t, "lged/pe1", "/act/publish", publishForm())
 	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "LGEDMSP is not a registered procuring entity") {
 		t.Fatal(rec.Code, rec.Body)
@@ -176,7 +173,7 @@ func TestAmendKeepsKeyAndUpdatesCID(t *testing.T) {
 	// a refused amendment leaves the stored CID alone
 	gw.errs[gwKey("lged/pe1", "AmendTender", nil)] = nil
 	delete(gw.errs, gwKey("lged/pe1", "AmendTender", nil))
-	p.gw = failingFn{gw, "AmendTender", status.Error(codes.Unknown, "tender is closed")}
+	p.gw = failingFn{gw, "AmendTender", ccErr("tender is closed")}
 	if rec := p.act(t, "lged/pe1", "/act/amend/"+id, url.Values{"extendDays": {"1"}, "reason": {"typo"}}); rec.Code != 422 {
 		t.Fatal(rec.Code, rec.Body)
 	}
@@ -245,7 +242,7 @@ func TestDebarComputesUntil(t *testing.T) {
 func TestCloseBeforeTimeShowsChaincodeReason(t *testing.T) {
 	p, gw, _ := newTestPortal(t)
 	reason := "closingAt not reached yet (plus the 5 s clock-skew grace)"
-	p.gw = failingFn{gw, "CloseTender", status.Error(codes.Unknown, reason)}
+	p.gw = failingFn{gw, "CloseTender", ccErr(reason)}
 	rec := p.act(t, "lged/pe1", "/act/close/T1", nil)
 	if rec.Code != 422 || !strings.Contains(rec.Body.String(), reason) {
 		t.Fatal(rec.Code, rec.Body)

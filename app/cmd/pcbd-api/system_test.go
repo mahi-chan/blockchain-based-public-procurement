@@ -14,8 +14,8 @@ type sysHealth struct {
 	heights []peerHeight
 }
 
-func (s sysHealth) orderersUp() (int, int)    { return s.up, 7 }
-func (s sysHealth) peerHeights() []peerHeight { return s.heights }
+func (s sysHealth) orderersUp() (int, int)        { return s.up, 7 }
+func (s sysHealth) peerHeights(bool) []peerHeight { return s.heights }
 
 func TestSystemPagePublicShowsVersionAndHealth(t *testing.T) {
 	p, _, _ := newTestPortal(t)
@@ -87,7 +87,7 @@ func TestNetHealthReadsHeightsAndCaches(t *testing.T) {
 	info, _ := proto.Marshal(&common.BlockchainInfo{Height: 12})
 	gw.data["bppa/Admin|GetChainInfo|procurement"] = string(info)
 	n := &netHealth{gw: gw, channel: "procurement"}
-	hs := n.peerHeights()
+	hs := n.peerHeights(false)
 	if len(hs) != 6 || hs[0].Org != "bppa" || !hs[0].OK || hs[0].Height != 12 || hs[1].OK {
 		t.Fatalf("%+v", hs)
 	}
@@ -96,7 +96,7 @@ func TestNetHealthReadsHeightsAndCaches(t *testing.T) {
 		t.Fatal(up, total)
 	}
 	gw.data["bppa/Admin|GetChainInfo|procurement"] = "x"
-	if n.peerHeights()[0].Height != 12 {
+	if n.peerHeights(false)[0].Height != 12 {
 		t.Fatal("not cached")
 	}
 }

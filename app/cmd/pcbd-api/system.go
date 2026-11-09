@@ -40,16 +40,16 @@ type netHealth struct {
 	gw      gateway
 	channel string
 
-	mu     sync.Mutex
-	at     time.Time
-	up     int
+	mu      sync.Mutex
+	at      time.Time
+	up      int
 	heights []peerHeight
 }
 
-func (n *netHealth) refresh() {
+func (n *netHealth) refresh(force bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if !n.at.IsZero() && time.Since(n.at) < healthTTL {
+	if !force && !n.at.IsZero() && time.Since(n.at) < healthTTL {
 		return
 	}
 	var wg sync.WaitGroup
@@ -95,14 +95,14 @@ func (n *netHealth) refresh() {
 }
 
 func (n *netHealth) orderersUp() (int, int) {
-	n.refresh()
+	n.refresh(false)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.up, len(ordererPorts)
 }
 
-func (n *netHealth) peerHeights() []peerHeight {
-	n.refresh()
+func (n *netHealth) peerHeights(fresh bool) []peerHeight {
+	n.refresh(fresh)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return append([]peerHeight(nil), n.heights...)
@@ -144,7 +144,7 @@ func (p *portal) systemPage(w http.ResponseWriter, r *http.Request) {
 	if p.health != nil {
 		d.HaveHealth = true
 		d.OrderersUp, d.Total = p.health.orderersUp()
-		d.Peers = p.health.peerHeights()
+		d.Peers = p.health.peerHeights(false)
 		var lo, hi uint64
 		first := true
 		for _, h := range d.Peers {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -90,7 +91,7 @@ func (p *portal) sealAndSubmit(identity, tenderID string, price int64) (sealed.S
 	if exists, err := sealed.SecretExists(dir, tenderID, bidder); err != nil {
 		return none, fabric.TxResult{}, err
 	} else if exists {
-		return none, fabric.TxResult{}, errAlreadyBid(tenderID)
+		return p.resubmitStored(identity, dir, tenderID, bidder)
 	}
 	meta, err := p.readMeta(tenderID)
 	if err != nil {
@@ -127,9 +128,37 @@ func (p *portal) sealAndSubmit(identity, tenderID string, price int64) (sealed.S
 	}
 	res, err := p.gw.Submit(identity, "SubmitBid", tenderID, sec.Commitment, cid)
 	if err != nil {
-		if _, kind := classify(err); kind == errChaincode {
+		if notCommitted(err) {
 			_ = os.Remove(secretFile(dir, tenderID, bidder)) // definitely not on chain: allow another try
-		} // otherwise the outcome is unknown and the salt must stay
+		} // otherwise the outcome is unknown: the salt stays, and a retry checks the chain first
+		return none, fabric.TxResult{}, err
+	}
+	return sec, res, nil
+}
+
+// resubmitStored handles a repeat after a stored salt exists: if the chain already has the bid it is a double submit
+// (refused); if not, an earlier attempt ended with an unknown outcome and the stored commitment is submitted again.
+func (p *portal) resubmitStored(identity, dir, tenderID, bidder string) (sealed.Secret, fabric.TxResult, error) {
+	var none sealed.Secret
+	if b, err := p.gw.Evaluate(identity, "GetBid", tenderID, bidder); err == nil && len(b) > 0 {
+		var bid bidView
+		if json.Unmarshal(b, &bid) == nil && bid.BidderID != "" {
+			return none, fabric.TxResult{}, errAlreadyBid(tenderID)
+		}
+	} else if err != nil {
+		if _, kind := classify(err); kind == errUnavailable {
+			return none, fabric.TxResult{}, err
+		}
+	}
+	sec, err := sealed.LoadSecret(dir, tenderID, bidder)
+	if err != nil {
+		return none, fabric.TxResult{}, err
+	}
+	res, err := p.gw.Submit(identity, "SubmitBid", tenderID, sec.Commitment, sec.PackageCID)
+	if err != nil {
+		if notCommitted(err) {
+			_ = os.Remove(secretFile(dir, tenderID, bidder))
+		}
 		return none, fabric.TxResult{}, err
 	}
 	return sec, res, nil
@@ -197,13 +226,9 @@ func init() {
 			return []field{{Name: "grounds", Label: "Grounds of the complaint", Kind: "textarea", Max: 2000, Required: true}}, nil
 		},
 		Run: runComplaint})
-	registerAction(&action{Name: "simulate", Title: "Add simulated competing bids", Roles: allRoles(),
+	registerAction(&action{Name: "simulate", Title: "Add simulated competing bids", Roles: []string{rolePE},
 		Intro:     "Seals and submits bids for three simulated competitors and has the bank simulator record their guarantees. Your own bid still needs your own steps.",
 		Custodial: true, Fields: noFields, Run: runSimulate})
-}
-
-func allRoles() []string {
-	return []string{rolePE, roleTEC, roleHOPE, roleEngineer, roleTOC, roleBidder, roleBank, roleRegistrar, rolePanel, roleMonitor, roleAuditor}
 }
 
 func runReveal(p *portal, u *user, id, _ string, _ form) (confirmation, []fieldError, error) {
