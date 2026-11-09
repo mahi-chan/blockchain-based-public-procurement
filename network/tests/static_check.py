@@ -80,6 +80,8 @@ for k, want in [("FABRIC_VERSION", "3.1.5"), ("CA_VERSION", "1.5.22")]:
 for k in ["COUCHDB_VERSION", "KUBO_VERSION", "ALPINE_VERSION"]:
     v = env.get(k, "")
     check(f"versions.env {k} pinned to exact tag", bool(re.fullmatch(r"v?\d+\.\d+(\.\d+)?", v)), v)
+check("versions.env pins every image by digest (sha256)", all(re.fullmatch(r"sha256:[0-9a-f]{64}", env.get(k, "")) for k in
+      ["FABRIC_PEER_DIGEST", "FABRIC_ORDERER_DIGEST", "FABRIC_CA_DIGEST", "COUCHDB_DIGEST", "KUBO_DIGEST"]))
 check("versions.env has no latest/release tags", not any(v in ("latest", "release") for v in env.values()))
 check("versions.env has no secrets", not any(re.search(r"PASS|SECRET|PASSWORD", k) for k in env))
 ex = os.path.join(NET, "env.local.example")
@@ -100,11 +102,15 @@ plan = open(os.path.join(ROOT, "docs", "IMPLEMENTATION_PLAN.md")).read()
 m = re.search(r"```\n(bppa,registrar1,.*?)```", plan, re.S)
 users_path = os.path.join(NET, "users.csv")
 if m and os.path.exists(users_path):
-    check("users.csv matches docs/IMPLEMENTATION_PLAN.md exactly", open(users_path).read().strip() == m.group(1).strip())
-    rows = [l.split(",") for l in open(users_path).read().split("\n") if l]
-    check("users.csv: 22 rows of 4 columns", len(rows) == 22 and all(len(r) == 4 for r in rows))
+    ulines = [l for l in open(users_path).read().split("\n") if l]
+    plan_lines = [l for l in m.group(1).strip().split("\n") if l]
+    check("users.csv contains every row of docs/IMPLEMENTATION_PLAN.md", set(plan_lines) <= set(ulines))
+    check("users.csv adds exactly the D1 opening-committee users acc/toc-acc and bcc/toc-bcc",
+          set(ulines) - set(plan_lines) == {"acc,toc-acc,TOC_MEMBER,", "bcc,toc-bcc,TOC_MEMBER,"})
+    rows = [l.split(",") for l in ulines]
+    check("users.csv: 24 rows of 4 columns", len(rows) == 24 and all(len(r) == 4 for r in rows))
 else:
-    check("users.csv matches docs/IMPLEMENTATION_PLAN.md exactly", False, "missing users.csv or plan block")
+    check("users.csv matches docs/IMPLEMENTATION_PLAN.md", False, "missing users.csv or plan block")
 
 # ---- crypto-config.yaml ----------------------------------------------------
 try:
@@ -184,6 +190,15 @@ try:
                               ("LifecycleEndorsement", app["Policies"]["LifecycleEndorsement"]["Rule"], 6)]:
         check(f"configtx: {name} mandatory principals not repeated in OutOf pool, satisfiable by distinct orgs",
               distinct_ok(rule, avail), rule)
+    bppa_read = next(o for o in orgs.values() if o["ID"] == "BPPAMSP")["Policies"]["Readers"]["Rule"]
+    check("configtx D2: BPPA Readers exclude plain clients (bidders); Writers keep member",
+          "member" not in bppa_read and "BPPAMSP.peer" in bppa_read and "BPPAMSP.admin" in bppa_read)
+    acl = app.get("ACLs", {})
+    check("configtx D2: block-exposing ACLs on Readers, gateway commit status on Writers",
+          acl.get("gateway/CommitStatus") == "/Channel/Application/Writers"
+          and all(acl.get(k) == "/Channel/Application/Readers" for k in
+                  ("qscc/GetBlockByNumber", "qscc/GetBlockByHash", "qscc/GetBlockByTxID", "qscc/GetChainInfo",
+                   "qscc/GetTransactionByID", "event/Block", "event/FilteredBlock", "gateway/ChaincodeEvents")))
     check("configtx: SmartBFT RequestBatchMaxBytes", od["SmartBFT"].get("RequestBatchMaxBytes") == 10485760)
     check("configtx: capabilities (channel V3_0 for BFT)", "V3_0" in prof["Capabilities"])
     check("configtx: channel Readers/Writers ImplicitMeta ANY",
@@ -208,6 +223,12 @@ for f in ["compose/compose-net.yaml", "compose/compose-ca.yaml"]:
         img = s.get("image", "")
         if ":" not in img or img.endswith((":latest", ":release")):
             problems.append("unpinned image")
+        if "@${" not in img:
+            problems.append("image not pinned by digest")
+        if s.get("cap_drop") != ["ALL"] or "no-new-privileges:true" not in (s.get("security_opt") or []):
+            problems.append("cap_drop ALL / no-new-privileges missing")
+        if "couchdb" not in name and s.get("read_only") is not True:
+            problems.append("root filesystem not read-only")
         for port in s.get("ports", []):
             if not str(port).startswith("127.0.0.1:"):
                 problems.append(f"port {port} not bound to 127.0.0.1")
@@ -221,6 +242,11 @@ for f in ["compose/compose-net.yaml", "compose/compose-ca.yaml"]:
         check(f"{f}: service {name} hardened", not problems, "; ".join(problems))
     txt = open(p).read()
     check(f"{f}: no literal admin passwords", not re.search(r"adminpw|password\s*:\s*[A-Za-z0-9]", txt, re.I))
+
+for f in ("compose-net.yaml",):
+    ftxt = open(os.path.join(NET, "compose", f)).read()
+    check("compose-net: operations endpoints require client certificates (mTLS)",
+          'CLIENTAUTHREQUIRED: "false"' not in ftxt and ftxt.count('OPERATIONS_TLS_CLIENTAUTHREQUIRED: "true"') == 2)
 
 net = os.path.join(NET, "compose", "compose-net.yaml")
 if os.path.exists(net):
@@ -278,10 +304,30 @@ if os.path.exists(nsh):
           'for k in "${PEER_ORGS[@]}"' in dsh and "APPROVERS=(bppa cag acc bcc lged)" in dsh)
     check("smoke.sh: checks TENDER and AWARD key-level policies on real peers",
           ssh.count("ENDORSEMENT_POLICY_FAILURE") >= 3 and "award-accept-cag" in ssh and "sbe-reject-no-bppa" in ssh)
-    cc = yaml.safe_load(open(os.path.join(NET, "compose", "compose-cc.yaml")))["services"]["procurechain-ccaas"]
-    check("compose-cc: pcbd network only, no published port, TLS env, read-only, cap_drop ALL",
-          cc["networks"] == ["pcbd"] and "ports" not in cc and cc["read_only"] is True and cc["cap_drop"] == ["ALL"]
-          and {"CHAINCODE_TLS_KEY_FILE", "CHAINCODE_TLS_CERT_FILE", "CHAINCODE_CLIENT_CA_FILE", "CHAINCODE_ID"} <= set(cc["environment"]))
+    ccp = os.path.join(NET, "compose", "compose-cc.yaml")
+    cctxt = open(ccp).read()
+    ccs = yaml.safe_load(cctxt)["services"]
+    check("compose-cc: one CCaaS service per peer org (6)", sorted(ccs) == sorted(f"procurechain-ccaas-{k}" for k in PEER_ORGS))
+    check("compose-cc: pcbd network only, no published port, own TLS dir and package ID per org, read-only, cap_drop ALL",
+          all(c["networks"] == ["pcbd"] and "ports" not in c and c["read_only"] is True and c["cap_drop"] == ["ALL"]
+              and {"CHAINCODE_TLS_KEY_FILE", "CHAINCODE_TLS_CERT_FILE", "CHAINCODE_CLIENT_CA_FILE", "CHAINCODE_ID"} <= set(c["environment"])
+              and f"ccaas-tls/{n.rsplit('-', 1)[1]}/server.key" in "".join(c["volumes"])
+              and f"CHAINCODE_ID_{n.rsplit('-', 1)[1].upper()}" in c["environment"]["CHAINCODE_ID"]
+              for n, c in ccs.items()))
+    check("compose-cc: image has no default (a bare `compose up` must not start the demo build)",
+          "CC_MODE" not in cctxt and "${CC_IMAGE:?" in cctxt and ":-demo" not in cctxt)
+    r = run(["docker", "compose"] + ENVFILES + ["-f", ccp, "config", "-q"], env={**os.environ, "CC_IMAGE": "procurechain-ccaas:demo"})
+    check("docker compose config -q compose/compose-cc.yaml", r.returncode == 0, r.stderr)
+    check("deploy-cc.sh: package label carries mode + image ID, one package/TLS CA per org, demo-over-real refused",
+          'CC_LABEL="${CC_NAME}_${CC_VERSION}_${MODE}_${IMG_ID:0:12}"' in dsh and "ccaas-tls" in dsh and "gen_org_tls" in dsh
+          and "refusing to deploy a DEMO image" in dsh and "_real_" in dsh)
+    check("deploy-cc.sh: committed() tells 'not committed' from a failed query",
+          "NOT 'not committed'" in dsh and "namespace $CC_NAME is not defined" in dsh and "|| true" not in re.search(r"committed\(\) \{.*?^\}", dsh, re.S | re.M).group(0))
+    check("smoke.sh: no fixed sleeps (bounded polling only)", not re.search(r"^\s*sleep ([2-9]|[0-9]{2,})\s*$", ssh, re.M) and "wait_sync" in ssh and "cert_expiry_check" in ssh)
+    check("network.sh: reenroll and backup subcommands exist with their scripts",
+          all(os.path.exists(os.path.join(NET, "scripts", f)) for f in ("reenroll.sh", "backup.sh")) and "reenroll)" in txt and "backup)" in txt)
+    e2e = open(os.path.join(ROOT, "app", "e2e", "e2e_test.go")).read()
+    check("e2e: smoke PASS count is not hard-coded", "!= 19" not in e2e and "all checks passed" in e2e)
     r = run(["bash", nsh, "bogus"])
     check("network.sh unknown subcommand prints usage, exit 1", r.returncode == 1 and "usage" in (r.stdout + r.stderr).lower())
 
@@ -379,7 +425,7 @@ if os.path.exists(ipfs_p):
           sv["image"].startswith("ipfs/kubo:${KUBO_VERSION") and "latest" not in itxt.replace("no latest", ""), sv["image"])
     r = run(["docker", "compose", "--env-file", os.path.join(NET, "versions.env"), "-f", ipfs_p, "config", "--images"])
     check("compose-ipfs: resolved image is ipfs/kubo:" + env.get("KUBO_VERSION", "?"),
-          r.stdout.strip() == "ipfs/kubo:" + env.get("KUBO_VERSION", "?"), r.stdout + r.stderr)
+          r.stdout.strip() == "ipfs/kubo:" + env.get("KUBO_VERSION", "?") + "@" + env.get("KUBO_DIGEST", "?"), r.stdout + r.stderr)
     check("compose-ipfs: RPC API published on 127.0.0.1:5001 only, no other port", sv.get("ports") == ["127.0.0.1:5001:5001"], str(sv.get("ports")))
     check("compose-ipfs: not on the pcbd network (unauthenticated RPC)", "pcbd" not in (sv.get("networks") or []) and "pcbd" not in (sv.get("networks") or {}))
     check("compose-ipfs: own network, not external", yaml.safe_load(itxt)["networks"]["ipfs"].get("external") is None)

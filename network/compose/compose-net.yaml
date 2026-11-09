@@ -12,13 +12,22 @@ x-logging: &logging
     max-file: "3"
 
 x-orderer: &orderer
-  image: hyperledger/fabric-orderer:${FABRIC_VERSION:?set in versions.env}
+  image: hyperledger/fabric-orderer:${FABRIC_VERSION:?set in versions.env}@${FABRIC_ORDERER_DIGEST:?set in versions.env}
   command: orderer
   working_dir: /root
   restart: unless-stopped
   mem_limit: ${MEM_ORDERER:-512m}
   security_opt:
     - no-new-privileges:true
+  # container hardening: no capabilities except DAC_OVERRIDE (the node runs as root and reads 0600 keys owned by the
+  # host user), no privilege escalation, read-only root filesystem (state lives in the named volume, scratch in tmpfs)
+  cap_drop:
+    - ALL
+  cap_add:
+    - DAC_OVERRIDE
+  read_only: true
+  tmpfs:
+    - /tmp
   logging: *logging
   networks:
     - pcbd
@@ -47,22 +56,32 @@ x-orderer-env: &orderer-env
   ORDERER_ADMIN_TLS_ROOTCAS: "[/var/hyperledger/orderer/tlsca-bundle.pem]"
   ORDERER_ADMIN_TLS_CLIENTAUTHREQUIRED: "true"
   ORDERER_ADMIN_TLS_CLIENTROOTCAS: "[/var/hyperledger/orderer/tls/ca.crt]"
-  # operations endpoint (health, metrics): TLS, not published to the host
+  # operations endpoint (health, metrics): mutual TLS (a client certificate from the node's own TLS CA), not published to the host
   ORDERER_OPERATIONS_LISTENADDRESS: 0.0.0.0:9443
   ORDERER_OPERATIONS_TLS_ENABLED: "true"
   ORDERER_OPERATIONS_TLS_PRIVATEKEY: /var/hyperledger/orderer/tls/server.key
   ORDERER_OPERATIONS_TLS_CERTIFICATE: /var/hyperledger/orderer/tls/server.crt
-  ORDERER_OPERATIONS_TLS_CLIENTAUTHREQUIRED: "false"
+  ORDERER_OPERATIONS_TLS_CLIENTAUTHREQUIRED: "true"
+  ORDERER_OPERATIONS_TLS_CLIENTROOTCAS: "[/var/hyperledger/orderer/tlsca-bundle.pem]"
   ORDERER_METRICS_PROVIDER: prometheus
 
 x-peer: &peer
-  image: hyperledger/fabric-peer:${FABRIC_VERSION:?set in versions.env}
+  image: hyperledger/fabric-peer:${FABRIC_VERSION:?set in versions.env}@${FABRIC_PEER_DIGEST:?set in versions.env}
   command: peer node start
   working_dir: /root
   restart: unless-stopped
   mem_limit: ${MEM_PEER:-512m}
   security_opt:
     - no-new-privileges:true
+  # container hardening: no capabilities except DAC_OVERRIDE (the node runs as root and reads 0600 keys owned by the
+  # host user), no privilege escalation, read-only root filesystem (state lives in the named volume, scratch in tmpfs)
+  cap_drop:
+    - ALL
+  cap_add:
+    - DAC_OVERRIDE
+  read_only: true
+  tmpfs:
+    - /tmp
   logging: *logging
   networks:
     - pcbd
@@ -83,7 +102,8 @@ x-peer-env: &peer-env
   CORE_OPERATIONS_TLS_ENABLED: "true"
   CORE_OPERATIONS_TLS_CERT_FILE: /etc/hyperledger/peer-crypto/tls/server.crt
   CORE_OPERATIONS_TLS_KEY_FILE: /etc/hyperledger/peer-crypto/tls/server.key
-  CORE_OPERATIONS_TLS_CLIENTAUTHREQUIRED: "false"
+  CORE_OPERATIONS_TLS_CLIENTAUTHREQUIRED: "true"
+  CORE_OPERATIONS_TLS_CLIENTROOTCAS_FILES: /etc/hyperledger/peer-crypto/tls/ca.crt
   CORE_METRICS_PROVIDER: prometheus
 
 services:
@@ -405,13 +425,22 @@ services:
       start_period: 30s
 
   couchdb.bppa:
-    image: couchdb:${COUCHDB_VERSION:?set in versions.env}
+    image: couchdb:${COUCHDB_VERSION:?set in versions.env}@${COUCHDB_DIGEST:?set in versions.env}
     container_name: couchdb.bppa
     hostname: couchdb.bppa
     restart: unless-stopped
     mem_limit: ${MEM_COUCHDB:-768m}
     security_opt:
       - no-new-privileges:true
+    # the entrypoint chowns its data dir and drops to the couchdb user; nothing else is needed
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+      - FOWNER
     logging: *logging
     # Not published to the host. Fabric's CouchDB client speaks plain HTTP, so the database is only
     # reachable from containers on the pcbd network and always requires the generated credentials.

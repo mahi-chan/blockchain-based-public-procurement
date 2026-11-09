@@ -16,10 +16,9 @@ if docker info >/dev/null 2>&1; then
   [ -f "$envl" ] || envl=network/env.local.example
   for f in network/compose/compose-*.yaml; do
     [ -e "$f" ] || continue
-    docker compose --env-file network/versions.env --env-file "$envl" -f "$f" logs --no-color --timestamps \
+    CC_IMAGE=unused docker compose --env-file network/versions.env --env-file "$envl" -f "$f" logs --no-color --timestamps \
       >"$OUT/$(basename "$f" .yaml).log" 2>&1
   done
-  docker logs procurechain-ccaas >"$OUT/procurechain-ccaas.log" 2>&1
 fi
 for f in network/*.log; do
   [ -e "$f" ] && cp "$f" "$OUT/"

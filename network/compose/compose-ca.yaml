@@ -11,11 +11,19 @@ x-logging: &logging
     max-file: "3"
 
 x-ca: &ca
-  image: hyperledger/fabric-ca:${CA_VERSION:?set in versions.env}
+  image: hyperledger/fabric-ca:${CA_VERSION:?set in versions.env}@${FABRIC_CA_DIGEST:?set in versions.env}
   restart: unless-stopped
   mem_limit: 128m
   security_opt:
     - no-new-privileges:true
+  # no capabilities except DAC_OVERRIDE (root reads the 0600 CA keys owned by the host user); state is in the named volume
+  cap_drop:
+    - ALL
+  cap_add:
+    - DAC_OVERRIDE
+  read_only: true
+  tmpfs:
+    - /tmp
   logging: *logging
   networks:
     - pcbd
