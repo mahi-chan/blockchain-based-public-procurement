@@ -289,13 +289,13 @@ for id in B001 B002 B003; do
   expect "$(b64url_dec "$(cut -d. -f2 <<<"$g_jws")" | jq -r '[.iss, .tenderID, .bidderID, (.exp - .iat | tostring)] | join(" ")')" "BankOracleMSP DEMO-A $id 600" "$id attestation claims"
   [ -f "$ORA/attestations/$g_ref.jws" ] && [ "$(stat -c %a "$ORA/attestations/$g_ref.jws")" = "600" ] || die "the bank oracle did not keep $g_ref.jws as a 0600 file"
   # Audit: the stored JWS verifies under the pinned bank key and matches the ledger (claims and hash reference).
-  v_out=$(pc civil/public verify-attestation --kind guarantee --tender DEMO-A --bidder "$id" --jws "$ORA/attestations/$g_ref.jws" --pub "$ORA/bank-es256.pub.pem")
+  v_out=$(pc cag/auditor1 verify-attestation --kind guarantee --tender DEMO-A --bidder "$id" --jws "$ORA/attestations/$g_ref.jws" --pub "$ORA/bank-es256.pub.pem")
   expect "$v_out" "verified guarantee $g_ref ref=$g_chain" "$id attestation verifies against the pinned key and the ledger"
   if [ "$id" = B001 ]; then
     # Tampered copy: the amount in the payload is changed, the signature kept.
     tampered="$(cut -d. -f1 <<<"$g_jws").$(b64url_dec "$(cut -d. -f2 <<<"$g_jws")" | jq -c '.amount = 99999999' | tr -d '\n' | b64url_enc).$(cut -d. -f3 <<<"$g_jws")"
     printf '%s' "$tampered" >"$TMPD/tampered.jws"
-    if t_out=$(pc civil/public verify-attestation --kind guarantee --tender DEMO-A --bidder "$id" --jws "$TMPD/tampered.jws" --pub "$ORA/bank-es256.pub.pem" 2>&1); then die "a tampered JWS was accepted: $t_out"; fi
+    if t_out=$(pc cag/auditor1 verify-attestation --kind guarantee --tender DEMO-A --bidder "$id" --jws "$TMPD/tampered.jws" --pub "$ORA/bank-es256.pub.pem" 2>&1); then die "a tampered JWS was accepted: $t_out"; fi
     case "$t_out" in
       *"bad signature"*) echo "    ok: tampered attestation refused: $t_out" ;;
       *) die "unexpected message for a tampered JWS: $t_out" ;;
@@ -333,7 +333,7 @@ expect "$included" "included: true" "B001 bid on the public seal"
 
 say "Conflict-of-interest check of the DEMO-A committee against the bidders (informational; the demo continues)"
 coi_rc=0
-coi_out=$(pc civil/public coi --tender DEMO-A --relations "$ROOT/scripts/data/coi-relations.json" --committee "$ROOT/scripts/data/committee-DEMO-A.json") || coi_rc=$?
+coi_out=$(pc cag/auditor1 coi --tender DEMO-A --relations "$ROOT/scripts/data/coi-relations.json" --committee "$ROOT/scripts/data/committee-DEMO-A.json") || coi_rc=$?
 echo "$coi_out"
 expect "$coi_rc" "1" "coi exit status"
 expect "$coi_out" "CONFLICT lged/tec1 spouse-owner B003" "coi finds the declared relation"

@@ -84,6 +84,16 @@ func TestCOICommandNoConflicts(t *testing.T) {
 	}
 }
 
+// Before opening the chain redacts bidder IDs for non-oversight callers; coi must refuse, never say "no conflicts".
+func TestCOIRefusesRedactedBidList(t *testing.T) {
+	h, rel, com := coiHarness(t, "CLOSED")
+	h.ledger.results["ListBids"] = `[{"commitment":"aa","status":"COMMITTED"},{"commitment":"bb","status":"COMMITTED"}]`
+	code, out, e := h.run("--as", "civil/public", "coi", "--tender", "DEMO-A", "--relations", rel, "--committee", com)
+	if code == 0 || out != "" || !strings.Contains(e, "confidential") {
+		t.Fatalf("code %d out %q err %q", code, out, e)
+	}
+}
+
 func TestCOIRefusesWhilePublished(t *testing.T) {
 	h, rel, com := coiHarness(t, "PUBLISHED")
 	code, out, e := h.run("--as", "civil/public", "coi", "--tender", "DEMO-A", "--relations", rel, "--committee", com)

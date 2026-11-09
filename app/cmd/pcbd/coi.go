@@ -181,6 +181,9 @@ func (c *cli) coi(args []string) error {
 	}
 	ids := make([]string, 0, len(bids))
 	for _, b := range bids {
+		if b.BidderID == "" { // redacted: never report "no conflicts" on a list we cannot see
+			return fmt.Errorf("bidder identities of tender %s are confidential to this identity until it is opened; run coi as an oversight identity (e.g. cag/auditor1)", tender)
+		}
 		ids = append(ids, b.BidderID)
 	}
 	found := conflicts(members, rel, ids)
