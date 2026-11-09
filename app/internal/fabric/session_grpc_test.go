@@ -310,3 +310,25 @@ func TestSessionCloseClosesConnection(t *testing.T) {
 		t.Fatalf("connection state after Close = %s", st)
 	}
 }
+
+func TestSessionSubmitContextRunsAndHonoursCancellation(t *testing.T) {
+	fg := &fakeGateway{}
+	s := connectFake(t, fg)
+	if got, err := s.SubmitContext(context.Background(), "RevealBid", "T"); err != nil || string(got) != "REVEALED" {
+		t.Fatalf("got %q err %v", got, err)
+	}
+	if _, err := s.SubmitWithOrgsContext(context.Background(), []string{"lged", "bppa"}, "AmendTender", "T"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(fg.endorsed.GetEndorsingOrganizations(), ","); got != "LGEDMSP,BPPAMSP" {
+		t.Fatalf("endorsing orgs = %q", got)
+	}
+	if _, err := s.SubmitWithOrgsContext(context.Background(), []string{"nowhere"}, "AmendTender", "T"); err == nil {
+		t.Fatal("unknown org accepted")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.SubmitContext(ctx, "RevealBid", "T"); err == nil {
+		t.Fatal("a cancelled context still submitted")
+	}
+}
