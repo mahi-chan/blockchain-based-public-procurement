@@ -303,7 +303,7 @@ const maxAttempts = 3
 // backoff is the pause before retry number n (1-based): 100ms * 2^(n-1), jittered to 50-100%. A var for tests.
 var backoff = func(n int) time.Duration {
 	d := 100 * time.Millisecond << (n - 1)
-	return d/2 + rand.N(d/2+1)
+	return d/2 + rand.N(d/2+1) // #nosec G404 -- retry jitter only spreads load; it protects no secret
 }
 
 func readConflict(err error) bool {
