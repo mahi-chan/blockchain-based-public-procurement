@@ -50,6 +50,17 @@ trap on_exit EXIT
 pc() { local who=$1; shift; "$PCBD" --as "$who" "$@"; }
 inv() { local who=$1; shift; pc "$who" invoke "$@"; }
 sha() { printf '%s' "$1" | sha256sum | cut -c1-64; }
+# await_status <who> <status> <query fn> <args...>: wait until <who>'s gateway peer returns .status = <status>. Identities
+# of orgs without a peer go through BPPA's peer, which may not yet have the block another peer just committed.
+await_status() {
+  local who=$1 want=$2 s="" _
+  shift 2
+  for _ in $(seq 1 60); do
+    s=$(pc "$who" query "$@" | jq -r .status) && [ "$s" = "$want" ] && return 0
+    sleep 0.5
+  done
+  die "$who still sees $* as '$s', expected $want after 30 s"
+}
 
 # expect <actual> <expected> <label>: abort the demo if an outcome differs from the plan.
 expect() {
@@ -312,6 +323,7 @@ esac
 [ "$standstill_end" -gt 0 ] || die "standstillEndsAt is not set after ApproveAward"
 wait_until "$((standstill_end + GRACE))" "the standstill period plus the clock-skew grace"
 inv civil/public FinalizeAward DEMO-A >/dev/null
+await_status bb/bank1 AWARDED GetTender DEMO-A
 inv bb/bank1 RecordPerformanceSecurity DEMO-A PS-1 70000 >/dev/null
 tender_a=$(pc civil/public query GetTender DEMO-A)
 status=$(jq -r .status <<<"$tender_a")
@@ -324,6 +336,7 @@ inv civil/monitor1 ApproveMilestone DEMO-A 1 "$ev" >/dev/null # MONITOR must com
 ms_json=$(pc civil/public query GetMilestone DEMO-A 1)
 ms=$(jq -r .status <<<"$ms_json")
 expect "$ms" "APPROVED" "milestone 1 after two approvals"
+await_status finance/ibas1 APPROVED GetMilestone DEMO-A 1
 inv finance/ibas1 RecordPayment DEMO-A 1 IBAS-1 >/dev/null
 
 say "Summary and checks"

@@ -36,7 +36,7 @@
 - TENDER key-level policy: PE org AND BPPA (already set by `PublishTender`).
 - Attribute names: `role`, `bidderId` (`AttrRole`, `AttrBidderID`). Role values exactly as `model.go`: REGISTRAR, PE_OFFICIAL, BIDDER, ORACLE_BANK, TOC_MEMBER, TEC_CHAIR, HOPE, REVIEW_PANEL, ENGINEER, MONITOR, ORACLE_IBAS.
 - Commitments (must match chaincode byte for byte): bid `SHA256("PCBD-BID-v1|" + tenderID + "|" + bidderID + "|" + price + "|" + salt)`, estimate `SHA256("PCBD-EST-v1|" + tenderID + "|" + estimate + "|" + salt)`; lowercase hex; salt = 64 hex chars (32 random bytes); price decimal.
-- Opening: 3-of-5 threshold; holders = 3 TOC members of the PE + 1 BPPA + 1 CAG (report §4.4). Shares may only be combined after the chain shows the tender `OPENED` (R7).
+- Opening: 3-of-5 threshold; holders = 1 TOC member of the PE + 1 each of BPPA, CAG, ACC, BCC, no org holding ≥ t-1 shares (decision D1, 2026-11-09; report §4.4). Shares may only be combined after the chain shows the tender `OPENED` (R7).
 - Determinism rules in `chaincode/README.md` stay in force. No `time.Now()` in chaincode (the optional skew check in Phase 11 is the single documented exception).
 - Chaincode unit tests must keep passing: `cd chaincode && go test -buildvcs=false ./... -cover` → `ok`, coverage ≥ 83%. Never run chaincode tests with `-tags demotime`.
 - Bind all host ports to `127.0.0.1`. No secrets committed: everything under `network/organizations/`, `network/channel-artifacts/`, `app/bin/`, `chaincode/build/`, `.pcbd/` and `opening-shares/` is gitignored.
@@ -627,7 +627,7 @@ The tender's `public.json` is added to IPFS and included in the tender document 
   - `func DecryptWithS(pkg Package, s []byte) (Plain, error)` (GCM auth failure → error `package authentication failed`)
 - `app/internal/ipfs`: `type Kubo struct{ API string }`; `func (k Kubo) Add(data []byte) (cid string, err error)` (`POST /api/v0/add?cid-version=1&pin=true`), `func (k Kubo) Cat(cid string) ([]byte, error)` (`POST /api/v0/cat?arg=<cid>`).
 - CLI additions:
-  - `pcbd opening keygen --tender T --holders lged/toc1,lged/toc2,lged/toc3,bppa/toc-bppa,cag/toc-cag --threshold 3 --out opening-shares/T` → writes `public.json` and `share-<org>-<user>.json` (0600)
+  - `pcbd opening keygen --tender T --holders lged/toc1,bppa/toc-bppa,cag/toc-cag,acc/toc-acc,bcc/toc-bcc --threshold 3 --out opening-shares/T` → writes `public.json` and `share-<org>-<user>.json` (0600)
   - `pcbd tender doc --tender T --title ... --opening-pub opening-shares/T/public.json` → builds `tender.json` (title, method, opening public key, list of attachment CIDs), adds it to IPFS, prints `docHash` (SHA-256 of the exact bytes) and CID
   - `pcbd bid seal --tender T --price P --pub <public.json>` → new salt, commitment, encrypted package added to IPFS, secret saved (Review Focus 1), prints commitment and CID; `pcbd bid submit --tender T` → `SubmitBid(T, commitment, cid)` from the saved secret
   - `pcbd opening partial --tender T --bidder B --share <file>` → refuses unless `GetTender` status is `OPENED` (or later), fetches the package by the bid's CID, prints a `Partial` JSON

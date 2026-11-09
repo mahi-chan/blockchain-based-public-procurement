@@ -69,9 +69,9 @@ and tender documents are added there by `pcbd` (`PCBD_IPFS_API` overrides the ad
 
 ## Sealed bids: hand-out procedure and known limits
 
-- Opening key: 4-of-5 among `lged/toc1`, `lged/toc2`, `lged/toc3`, `bppa/toc-bppa`, `cag/toc-cag`. No organisation may hold
-  as many shares as the threshold (`opening keygen` refuses), so the three LGED shares alone fall short and the PE
-  always needs BPPA or CAG.
+- Opening key: 3-of-5 among `lged/toc1`, `bppa/toc-bppa`, `cag/toc-cag`, `acc/toc-acc`, `bcc/toc-bcc` (decision D1). No
+  organisation may hold t-1 or more shares, so the PE plus any one ally (2 shares) falls short and opening needs three
+  organisations; the chaincode separately requires approvals from three organisations, at most one from the PE.
 - Dealer: `pcbd opening keygen` is a dealer split. The dealer briefly holds the whole key, so run it on a neutral
   organisation's machine (the demo uses `bppa/registrar1`), never the PE's. It writes `public.json` (and prints its
   SHA-256) plus one `<org>-<user>.share.json` per holder, all 0600 in a 0700 directory. Hand each share to its holder
