@@ -135,7 +135,7 @@ if [ -n "$COMMITTED_JSON" ]; then
     [ -n "${C_PKG[$k]}" ] || die "${ORG_MSP[$k]} has no approved package for committed sequence $COMMITTED_SEQ; cannot tell demo from real: $out"
     # a demo or showcase (accelerated time) image must never replace a real one on a live channel
     if [ "$MODE" != real ] && [[ "${C_PKG[$k]}" == "${CC_NAME}_"*_real_* ]]; then
-      die "refusing to deploy a $MODE image: ${ORG_MSP[$k]} approved a REAL build at sequence $COMMITTED_SEQ (${C_PKG[$k]}). Deploy 'real', or run './network.sh down' to start a demo network."
+      die "refusing to deploy a ${MODE^^} image: ${ORG_MSP[$k]} approved a REAL build at sequence $COMMITTED_SEQ (${C_PKG[$k]}). Deploy 'real', or run './network.sh down' to start a demo network."
     fi
   done
   c_pkg="${C_PKG[bppa]}"
