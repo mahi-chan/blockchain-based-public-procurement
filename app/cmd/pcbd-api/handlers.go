@@ -126,12 +126,9 @@ func fail(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": msg})
 		return
 	}
-	if st, ok := status.FromError(err); ok {
-		switch st.Code() {
-		case codes.Aborted, codes.Unknown, codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound:
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
-			return
-		}
+	if m, kind := classify(err); kind == errChaincode {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": m})
+		return
 	}
 	log.Println("gateway error:", msg)
 	writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ledger temporarily unavailable"})

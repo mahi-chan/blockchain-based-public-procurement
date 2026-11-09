@@ -25,7 +25,7 @@ type page struct {
 // fieldView is what the "textfield" template renders: one labelled input with its error message, if any.
 type fieldView struct{ Name, Label, Type, Value, Err string }
 
-func field(errs []fieldError, name, label, value, typ string) fieldView {
+func textField(errs []fieldError, name, label, value, typ string) fieldView {
 	v := fieldView{Name: name, Label: label, Type: typ, Value: value}
 	for _, e := range errs {
 		if e.Field == name {
@@ -61,7 +61,7 @@ func countdown(unix int64) template.HTML {
 }
 
 func loadTemplates() (*template.Template, error) {
-	return template.New("").Funcs(template.FuncMap{"when": when, "countdown": countdown, "field": field}).ParseFS(uiEmbed, "web/templates/*.html")
+	return template.New("").Funcs(template.FuncMap{"when": when, "countdown": countdown, "field": textField}).ParseFS(uiEmbed, "web/templates/*.html")
 }
 
 func staticFS() fs.FS {

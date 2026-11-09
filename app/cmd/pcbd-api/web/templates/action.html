@@ -1,0 +1,21 @@
+{{define "action"}}{{template "head" .}}
+{{with .Data}}
+{{if .A.Intro}}<p>{{.A.Intro}}</p>{{end}}
+{{if .Custod}}<p class="notice">Keys and salts for this step are held by the demonstration server (custodial gateway).</p>{{end}}
+<form method="post" action="{{.Path}}" novalidate>
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+{{range .Rows}}{{if eq .Kind "hidden"}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+{{else if eq .Kind "info"}}<div class="field"><p><strong>{{.Label}}</strong></p><p class="mono">{{.Hint}}</p></div>
+{{else}}<div class="field{{if .Err}} field-error{{end}}">
+<label for="f-{{.Name}}">{{.Label}}</label>
+{{if .Hint}}<p id="h-{{.Name}}" class="hint">{{.Hint}}</p>{{end}}
+{{if .Err}}<p id="e-{{.Name}}" class="error-message">{{.Err}}</p>{{end}}
+{{if eq .Kind "textarea"}}<textarea id="f-{{.Name}}" name="{{.Name}}" rows="5"{{if .Describe}} aria-describedby="{{.Describe}}"{{end}}>{{.Value}}</textarea>
+{{else if eq .Kind "select"}}<select id="f-{{.Name}}" name="{{.Name}}"{{if .Describe}} aria-describedby="{{.Describe}}"{{end}}>{{$v := .Value}}{{range .Options}}<option value="{{.}}"{{if eq . $v}} selected{{end}}>{{.}}</option>{{end}}</select>
+{{else}}<input id="f-{{.Name}}" name="{{.Name}}" type="text"{{if eq .Kind "number"}} inputmode="numeric"{{end}} value="{{.Value}}"{{if .Describe}} aria-describedby="{{.Describe}}"{{end}}>
+{{end}}</div>
+{{end}}{{end}}
+<button type="submit" class="button">Confirm</button> <a href="/inbox">Cancel</a>
+</form>
+{{end}}
+{{template "foot" .}}{{end}}

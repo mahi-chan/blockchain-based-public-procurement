@@ -139,7 +139,7 @@ func TestSessionSavePersistsFlash(t *testing.T) {
 	p, _, _ := newTestPortal(t)
 	c := p.login(t, "lged/pe1")
 	s, _ := p.sess.get(c.Value)
-	s.Flash = &confirmation{Message: "Published", TxID: "abc"}
+	s.Flash = &confirmation{Action: "Published", Txs: []txRef{{TxID: "abc"}}}
 	if err := p.sess.save(c.Value, s); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestSessionSavePersistsFlash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := p2.sess.get(c.Value); !ok || got.Flash == nil || got.Flash.TxID != "abc" {
+	if got, ok := p2.sess.get(c.Value); !ok || got.Flash == nil || got.Flash.Txs[0].TxID != "abc" {
 		t.Fatal(got, ok)
 	}
 	p.sess.destroy(c.Value)

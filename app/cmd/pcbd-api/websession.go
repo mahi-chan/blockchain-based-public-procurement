@@ -21,16 +21,6 @@ const (
 	sessionsFile  = "sessions.json"
 )
 
-// confirmation is what the done page shows once after a successful transaction (kept in the session across the redirect).
-type confirmation struct {
-	Title    string
-	Message  string
-	TxID     string
-	Block    uint64
-	Identity string
-	Next     string // where "Continue" leads
-}
-
 type webSession struct {
 	Username          string
 	Created, LastSeen int64

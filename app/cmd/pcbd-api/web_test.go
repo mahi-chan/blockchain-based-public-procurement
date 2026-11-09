@@ -23,9 +23,9 @@ func TestSignedInPagesPassA11yCheck(t *testing.T) {
 	p, _, _ := newTestPortal(t)
 	rec := httptest.NewRecorder()
 	u := &user{entry: rosterEntry{Identity: "lged/pe1", Org: "LGED", Title: "Procuring entity officer"}, sess: &webSession{CSRF: "tok"}}
-	p.render(rec, httptest.NewRequest("GET", "/", nil), 200, "done", page{Title: "Done", User: u, Data: &confirmation{Message: "Published", TxID: strings.Repeat("a", 64), Block: 9, Identity: "lged/pe1", Next: "/inbox"}})
+	p.render(rec, httptest.NewRequest("GET", "/", nil), 200, "done", page{Title: "Done", User: u, Data: &confirmation{Action: "Published", TenderID: "T1", Signer: "lged/pe1", Txs: []txRef{{"PublishTender", strings.Repeat("a", 64), 9}}}})
 	checkPage(t, rec.Body.String())
-	for _, want := range []string{strings.Repeat("a", 64), "lged/pe1", "Continue"} {
+	for _, want := range []string{strings.Repeat("a", 64), "lged/pe1", "Audit trail"} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("done page lacks %q", want)
 		}

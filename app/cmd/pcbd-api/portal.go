@@ -26,16 +26,18 @@ func (u *user) CSRF() string     { return u.sess.CSRF }
 
 // portal is the server-rendered client portal; fields for later tasks stay nil until they are wired.
 type portal struct {
-	st    *stateDir
-	accts *accountStore
-	sess  *sessionStore
-	gw    gateway
-	ipfs  store
-	api   *api
-	ts    timescale
-	cfg   portalConfig
-	now   func() time.Time
-	tmpl  *template.Template
+	st     *stateDir
+	accts  *accountStore
+	sess   *sessionStore
+	gw     gateway
+	ipfs   store
+	api    *api
+	ts     timescale
+	health healthProbe
+	sleep  func(time.Duration)
+	cfg    portalConfig
+	now    func() time.Time
+	tmpl   *template.Template
 }
 
 // portalConfig carries the oracle settings later tasks use (bank approvals).
@@ -52,7 +54,7 @@ func newPortal(st *stateDir, a *api, now func() time.Time) (*portal, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &portal{st: st, accts: newAccountStore(st, now), sess: ss, api: a, now: now, tmpl: t}, nil
+	return &portal{st: st, accts: newAccountStore(st, now), sess: ss, api: a, now: now, tmpl: t, sleep: time.Sleep}, nil
 }
 
 func (p *portal) register(m *http.ServeMux) {
@@ -60,6 +62,11 @@ func (p *portal) register(m *http.ServeMux) {
 	m.HandleFunc("POST /login", p.loginSubmit)
 	m.HandleFunc("POST /logout", p.auth(p.logout))
 	m.HandleFunc("GET /inbox", p.auth(p.inboxPage))
+	m.HandleFunc("GET /done", p.auth(p.donePage))
+	for _, pat := range []string{"/act/{name}", "/act/{name}/{id}", "/act/{name}/{id}/{sub}"} {
+		m.HandleFunc("GET "+pat, p.auth(p.actionGet))
+		m.HandleFunc("POST "+pat, p.auth(p.actionPost))
+	}
 	m.HandleFunc("GET /tenders/{id}", p.auth(p.tenderPage))
 	m.HandleFunc("GET /tenders/{id}/audit", p.auditPage)
 	m.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS())))

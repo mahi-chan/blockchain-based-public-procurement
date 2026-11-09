@@ -20,7 +20,7 @@
 <main id="main">
 {{if .Errors}}<div id="error-summary" role="alert" tabindex="-1">
 <p class="summary-title">There is a problem</p>
-<ul>{{range .Errors}}<li><a href="#f-{{.Field}}">{{.Message}}</a></li>{{end}}</ul>
+<ul>{{range .Errors}}<li><a href="#{{if .Field}}f-{{.Field}}{{else}}main{{end}}">{{.Message}}</a></li>{{end}}</ul>
 </div>{{end}}
 {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
 <h1>{{.Title}}</h1>
