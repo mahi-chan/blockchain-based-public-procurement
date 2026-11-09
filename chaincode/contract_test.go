@@ -54,7 +54,11 @@ func (e *env) ctx(ts int64, role, msp, id, bidderID string) *fakeCtx {
 	if bidderID != "" {
 		attrs["bidderId"] = bidderID
 	}
-	return &fakeCtx{stub: e.stub, id: &fakeID{id: id, msp: msp, attrs: attrs}}
+	cert := "cert-" + id
+	if bidderID != "" {
+		cert = "cert-" + bidderID // hx("cert-"+B) is the fingerprint e.register stores
+	}
+	return &fakeCtx{stub: e.stub, id: &fakeID{id: id, msp: msp, attrs: attrs, certRaw: cert}}
 }
 
 func (e *env) registrar(ts int64) *fakeCtx { return e.ctx(ts, RoleRegistrar, MSPBPPA, "reg1", "") }
@@ -63,12 +67,18 @@ func (e *env) bidder(ts int64, b string) *fakeCtx {
 	return e.ctx(ts, RoleBidder, MSPBPPA, "id-"+b, b)
 }
 func (e *env) bank(ts int64) *fakeCtx { return e.ctx(ts, RoleOracleBank, MSPBank, "bank1", "") }
+
+// toc returns TOC member n; members come from distinct orgs, as the opening quorum requires.
 func (e *env) toc(ts int64, n int) *fakeCtx {
-	return e.ctx(ts, RoleTOCMember, MSPBPPA, fmt.Sprintf("toc%d", n), "")
+	msps := []string{MSPBPPA, MSPCAG, MSPACC, MSPBCC}
+	return e.ctx(ts, RoleTOCMember, msps[(n-1)%len(msps)], fmt.Sprintf("toc%d", n), "")
 }
-func (e *env) tec(ts int64) *fakeCtx   { return e.ctx(ts, RoleTECChair, peMSP, "tec1", "") }
-func (e *env) hope(ts int64) *fakeCtx  { return e.ctx(ts, RoleHOPE, peMSP, "hope1", "") }
-func (e *env) panel(ts int64) *fakeCtx { return e.ctx(ts, RoleReviewPanel, MSPBPPA, "panel1", "") }
+
+// reader may see bidder identities before opening (BPPA review panel).
+func (e *env) reader(ts int64) *fakeCtx { return e.panel(ts) }
+func (e *env) tec(ts int64) *fakeCtx    { return e.ctx(ts, RoleTECChair, peMSP, "tec1", "") }
+func (e *env) hope(ts int64) *fakeCtx   { return e.ctx(ts, RoleHOPE, peMSP, "hope1", "") }
+func (e *env) panel(ts int64) *fakeCtx  { return e.ctx(ts, RoleReviewPanel, MSPBPPA, "panel1", "") }
 func (e *env) anyone(ts int64) *fakeCtx {
 	return e.ctx(ts, "NOBODY", "OtherMSP", "x", "")
 }
@@ -109,13 +119,36 @@ func (e *env) estSalt() string { return hx("est-salt") }
 func closingOf() int64 { return t0 + 30*day }
 func openingOf() int64 { return closingOf() + day }
 
+// closeAt / openAt: first moment state-advancing calls are accepted (deadline + clock-skew grace).
+func closeAt() int64 { return closingOf() + SkewGrace }
+func openAt() int64  { return openingOf() + SkewGrace }
+
+// fe calls FinalizeEvaluation with a one-milestone schedule equal to the expected winning price: the
+// lowest price among revealed, secured bids that are not listed as non-responsive. If there is none,
+// any schedule will do.
+func (e *env) fe(ctx *fakeCtx, tid string, est int64, salt string, nonResp []string) error {
+	var win int64 = 1
+	bids, _ := listBids(e.stub, tid)
+	for _, b := range bids {
+		if b.Status == BsRevealed && b.SecurityVerified && !inList(nonResp, b.BidderID) && (win == 1 || b.Price < win) {
+			win = b.Price
+		}
+	}
+	return e.cc.FinalizeEvaluation(ctx, tid, est, salt, nonResp, []int64{win})
+}
+
 func (e *env) register(ids ...string) {
 	for _, b := range ids {
 		e.ok(e.cc.RegisterBidder(e.registrar(t0), b, hx("reg-"+b), hx("cert-"+b)))
 	}
 }
 
+func (e *env) registerPE(msp string) {
+	e.ok(e.cc.RegisterProcuringEntity(e.registrar(t0), msp))
+}
+
 func (e *env) publish(tid string, minBidders int) {
+	e.registerPE(peMSP)
 	e.ok(e.cc.PublishTender(e.pe(t0), tid, "Road repair", "OTM", hx("doc-"+tid),
 		EstimateCommitment(tid, estimate, e.estSalt()), secAmt, minBidders, closingOf(), openingOf()))
 	e.ok(e.cc.RegisterOpeningKey(e.registrar(t0), tid, hx("opening-key-"+tid)))
@@ -132,22 +165,22 @@ func (e *env) secure(tid, b string) {
 	e.ok(e.cc.RecordBidSecurity(e.bank(t0+2*day), tid, b, "BG-"+b, secAmt, closingOf()+120*day))
 }
 
-func (e *env) close(tid string) { e.ok(e.cc.CloseTender(e.anyone(closingOf()), tid)) }
+func (e *env) close(tid string) { e.ok(e.cc.CloseTender(e.anyone(closeAt()), tid)) }
 
 func (e *env) open(tid string) {
 	for n := 1; n <= 3; n++ {
-		e.ok(e.cc.ApproveOpening(e.toc(openingOf(), n), tid))
+		e.ok(e.cc.ApproveOpening(e.toc(openAt(), n), tid))
 	}
 }
 
 func (e *env) reveal(tid, b string) string {
-	st, err := e.cc.RevealBid(e.bidder(openingOf()+1, b), tid, b, e.prices[tid+b], e.salts[tid+b])
+	st, err := e.cc.RevealBid(e.bidder(openAt()+1, b), tid, b, e.prices[tid+b], e.salts[tid+b])
 	e.ok(err)
 	return st
 }
 
 func (e *env) evaluate(tid string, nonResp []string) error {
-	return e.cc.FinalizeEvaluation(e.tec(openingOf()+2), tid, estimate, e.estSalt(), nonResp)
+	return e.fe(e.tec(openAt()+2), tid, estimate, e.estSalt(), nonResp)
 }
 
 // toOpened: register, publish, bid+secure for each price (bidders B1..Bn), close, open (no reveals).
@@ -215,7 +248,7 @@ func happyPath(t *testing.T) *env {
 	if tn.Status != StEvaluated || tn.WinnerBidderID != "B3" || tn.WinningPrice != 880000 {
 		t.Fatalf("evaluation result: %+v", tn)
 	}
-	evalT := openingOf() + 2
+	evalT := openAt() + 2
 	e.ok(e.cc.ApproveAward(e.hope(evalT), tid))
 	if e.stub.eventName != EvtNotificationOfIntention {
 		t.Fatalf("event %s", e.stub.eventName)
@@ -224,12 +257,12 @@ func happyPath(t *testing.T) *env {
 	if end != evalT+7*day {
 		t.Fatalf("standstill end %d", end)
 	}
-	e.ok(e.cc.FinalizeAward(e.anyone(end), tid))
+	e.ok(e.cc.FinalizeAward(e.anyone(end+SkewGrace), tid))
 	if e.stub.eventName != EvtNOAIssued {
 		t.Fatalf("event %s", e.stub.eventName)
 	}
 	tn = e.tender(tid)
-	if tn.Status != StAwarded || tn.AwardedAt != end {
+	if tn.Status != StAwarded || tn.AwardedAt != end+SkewGrace {
 		t.Fatalf("award: %+v", tn)
 	}
 	// stretch: contract, milestone, payment
@@ -241,7 +274,7 @@ func happyPath(t *testing.T) *env {
 	if e.stub.eventName != EvtMilestoneApprovalRecorded {
 		t.Fatalf("event %s", e.stub.eventName)
 	}
-	e.ok(e.cc.ApproveMilestone(e.ctx(end+3*day, RoleMonitor, "MonitorMSP", "mon1", ""), tid, 1, hx("ev1")))
+	e.ok(e.cc.ApproveMilestone(e.ctx(end+3*day, RoleMonitor, MSPCivil, "mon1", ""), tid, 1, hx("ev1")))
 	if e.stub.eventName != EvtPaymentRequested {
 		t.Fatalf("event %s", e.stub.eventName)
 	}
@@ -269,6 +302,7 @@ func TestPublishValidationAndEndorsementPolicy(t *testing.T) {
 		return e.cc.PublishTender(ctx, tid, "Title", method, doc, est, secAmt, 2, closing, opening)
 	}
 	est := EstimateCommitment("T", estimate, e.estSalt())
+	e.registerPE(peMSP)
 	e.fail(good(e.pe(t0), "T", "XXX", closingOf(), openingOf(), hx("d"), est), "method")
 	e.fail(good(e.pe(t0), "T", "OTM", t0+27*day, t0+28*day, hx("d"), est), "tender period")
 	e.fail(good(e.pe(t0), "T", "OTM", closingOf(), closingOf()-1, hx("d"), est), "openingAt")
@@ -295,8 +329,8 @@ func TestPublishValidationAndEndorsementPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	orgs := ep.ListOrgs()
-	if len(orgs) != 2 || !(orgs[0] == MSPBPPA && orgs[1] == peMSP || orgs[0] == peMSP && orgs[1] == MSPBPPA) {
-		t.Fatalf("policy orgs %v", orgs)
+	if len(orgs) != 3 || !inList(orgs, peMSP) || !inList(orgs, MSPBPPA) || !inList(orgs, MSPCAG) {
+		t.Fatalf("policy orgs %v: want PE, BPPA and CAG", orgs)
 	}
 	tn := e.tender("T")
 	if tn.Status != StPublished || tn.Version != 1 || tn.PEMSP != peMSP {
@@ -366,7 +400,7 @@ func TestBidReplaceWithdrawAndSecurity(t *testing.T) {
 	e.secure("T1", "B1")
 	// replacing the commitment keeps the verified security
 	e.bid("T1", "B1", 450)
-	b, err := e.cc.GetBid(e.anyone(t0), "T1", "B1")
+	b, err := e.cc.GetBid(e.reader(t0), "T1", "B1")
 	e.okQ(err)
 	if !b.SecurityVerified || b.SecurityRef != "BG-B1" || b.Commitment != BidCommitment("T1", "B1", 450, e.salts["T1B1"]) {
 		t.Fatalf("%+v", b)
@@ -387,7 +421,7 @@ func TestRevealMismatchMarksInvalidAndFlags(t *testing.T) {
 	e := newEnv(t)
 	e.toOpened("T1", []int64{900, 800})
 	// B1 reveals a wrong price: no error, INVALID + flag
-	st, err := e.cc.RevealBid(e.bidder(openingOf()+1, "B1"), "T1", "B1", 1, e.salts["T1B1"])
+	st, err := e.cc.RevealBid(e.bidder(openAt()+1, "B1"), "T1", "B1", 1, e.salts["T1B1"])
 	e.ok(err)
 	if st != BsInvalid {
 		t.Fatalf("status %s", st)
@@ -395,22 +429,22 @@ func TestRevealMismatchMarksInvalidAndFlags(t *testing.T) {
 	if !contains(e.flags("T1"), FlagCommitmentMismatch+":B1") {
 		t.Fatalf("flags %v", e.flags("T1"))
 	}
-	b, _ := e.cc.GetBid(e.anyone(t0), "T1", "B1")
+	b, _ := e.cc.GetBid(e.reader(t0), "T1", "B1")
 	if b.Status != BsInvalid || b.Price != 0 {
 		t.Fatalf("%+v", b)
 	}
 	// a TOC member may reveal on behalf of a bidder
-	st, err = e.cc.RevealBid(e.toc(openingOf()+1, 1), "T1", "B2", e.prices["T1B2"], e.salts["T1B2"])
+	st, err = e.cc.RevealBid(e.toc(openAt()+1, 1), "T1", "B2", e.prices["T1B2"], e.salts["T1B2"])
 	e.ok(err)
 	if st != BsRevealed {
 		t.Fatalf("status %s", st)
 	}
 	// outsiders cannot; revealed bids cannot be revealed again
-	_, err = e.cc.RevealBid(e.bidder(openingOf()+1, "B1"), "T1", "B2", 1, e.salts["T1B2"])
+	_, err = e.cc.RevealBid(e.bidder(openAt()+1, "B1"), "T1", "B2", 1, e.salts["T1B2"])
 	e.fail(err, "only the bidder")
-	_, err = e.cc.RevealBid(e.bidder(openingOf()+1, "B2"), "T1", "B2", 800, e.salts["T1B2"])
+	_, err = e.cc.RevealBid(e.bidder(openAt()+1, "B2"), "T1", "B2", 800, e.salts["T1B2"])
 	e.fail(err, "COMMITTED")
-	_, err = e.cc.RevealBid(e.bidder(openingOf()+1, "B2"), "T1", "B2", 800, "badsalt")
+	_, err = e.cc.RevealBid(e.bidder(openAt()+1, "B2"), "T1", "B2", 800, "badsalt")
 	e.fail(err, "salt")
 }
 
@@ -462,6 +496,7 @@ func TestLateAmendmentRequiresExtensionAndFlags(t *testing.T) {
 func TestSingleBidAndBelowMinFlags(t *testing.T) {
 	e := newEnv(t)
 	e.register("B1")
+	e.registerPE(peMSP)
 	e.ok(e.cc.PublishTender(e.pe(t0), "T1", "x", "OTM", hx("d"), EstimateCommitment("T1", estimate, e.estSalt()), secAmt, 3, closingOf(), openingOf()))
 	e.ok(e.cc.RegisterOpeningKey(e.registrar(t0), "T1", hx("k")))
 	e.bid("T1", "B1", 10)
@@ -472,7 +507,7 @@ func TestSingleBidAndBelowMinFlags(t *testing.T) {
 	if !e.hasFlag("T1", FlagSingleBid) || !e.hasFlag("T1", FlagBelowMinBidders) || e.tender("T1").Status != StClosed {
 		t.Fatalf("flags %v status %s", e.flags("T1"), e.tender("T1").Status)
 	}
-	e.fail(e.cc.CloseTender(e.anyone(closingOf()), "T1"), "PUBLISHED")
+	e.fail(e.cc.CloseTender(e.anyone(closeAt()), "T1"), "PUBLISHED")
 }
 
 func TestCloseBeforeDeadlineRejected(t *testing.T) {
@@ -501,26 +536,26 @@ func TestOpeningNeedsThreeDistinctMembers(t *testing.T) {
 	e.publish("T1", 1)
 	e.bid("T1", "B1", 1)
 	e.close("T1")
-	e.fail(e.cc.ApproveOpening(e.toc(openingOf()-1, 1), "T1"), "openingAt")
-	e.ok(e.cc.ApproveOpening(e.toc(openingOf(), 1), "T1"))
-	e.fail(e.cc.ApproveOpening(e.toc(openingOf(), 1), "T1"), "already")
-	e.ok(e.cc.ApproveOpening(e.toc(openingOf(), 2), "T1"))
+	e.fail(e.cc.ApproveOpening(e.toc(openAt()-1, 1), "T1"), "openingAt")
+	e.ok(e.cc.ApproveOpening(e.toc(openAt(), 1), "T1"))
+	e.fail(e.cc.ApproveOpening(e.toc(openAt(), 1), "T1"), "already")
+	e.ok(e.cc.ApproveOpening(e.toc(openAt(), 2), "T1"))
 	if e.tender("T1").Status != StClosed {
 		t.Fatal("opened with only 2 approvals")
 	}
 	e.fail(e.cc.ApproveOpening(e.pe(openingOf()), "T1"), "role")
-	e.ok(e.cc.ApproveOpening(e.toc(openingOf(), 3), "T1"))
+	e.ok(e.cc.ApproveOpening(e.toc(openAt(), 3), "T1"))
 	tn := e.tender("T1")
 	if tn.Status != StOpened || !reflect.DeepEqual(tn.OpeningApprovals, []string{"toc1", "toc2", "toc3"}) {
 		t.Fatalf("%+v", tn)
 	}
-	e.fail(e.cc.ApproveOpening(e.toc(openingOf(), 4), "T1"), "CLOSED")
+	e.fail(e.cc.ApproveOpening(e.toc(openAt(), 4), "T1"), "CLOSED")
 }
 
 func TestComplaintBlocksAwardAndStandstill(t *testing.T) {
 	e := newEnv(t)
 	e.toEvaluated("T1", []int64{900000, 950000})
-	evalT := openingOf() + 2
+	evalT := openAt() + 2
 	// cannot propose award with the wrong role / MSP
 	e.fail(e.cc.ApproveAward(e.pe(evalT), "T1"), "role")
 	e.fail(e.cc.ApproveAward(e.ctx(evalT, RoleHOPE, "OtherPE", "h", ""), "T1"), "MSP")
@@ -558,7 +593,7 @@ func TestComplaintBlocksAwardAndStandstill(t *testing.T) {
 		t.Fatalf("%+v", tn)
 	}
 	e.fail(e.cc.ResolveComplaint(e.panel(end), "T1", "C2", DecisionDismissed, hx("d")), "OPEN")
-	e.ok(e.cc.FinalizeAward(e.anyone(end), "T1"))
+	e.ok(e.cc.FinalizeAward(e.anyone(end+SkewGrace), "T1"))
 	if e.tender("T1").Status != StAwarded {
 		t.Fatal("not awarded")
 	}
@@ -567,7 +602,7 @@ func TestComplaintBlocksAwardAndStandstill(t *testing.T) {
 func TestUpheldComplaintReturnsToOpened(t *testing.T) {
 	e := newEnv(t)
 	e.toEvaluated("T1", []int64{900000, 950000})
-	evalT := openingOf() + 2
+	evalT := openAt() + 2
 	e.ok(e.cc.ApproveAward(e.hope(evalT), "T1"))
 	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B2"), "T1", "C1", hx("g")))
 	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B1"), "T1", "C2", hx("g")))
@@ -582,7 +617,7 @@ func TestUpheldComplaintReturnsToOpened(t *testing.T) {
 		t.Fatalf("%+v", cs)
 	}
 	// re-evaluation excluding the original winner picks the other bidder
-	e.ok(e.cc.FinalizeEvaluation(e.tec(evalT+3), "T1", estimate, e.estSalt(), []string{"B1"}))
+	e.ok(e.fe(e.tec(evalT+3), "T1", estimate, e.estSalt(), []string{"B1"}))
 	tn = e.tender("T1")
 	if tn.Status != StEvaluated || tn.WinnerBidderID != "B2" {
 		t.Fatalf("%+v", tn)
@@ -592,8 +627,8 @@ func TestUpheldComplaintReturnsToOpened(t *testing.T) {
 func TestWrongRoleAndMSPRejected(t *testing.T) {
 	e := newEnv(t)
 	e.toOpened("T1", []int64{900000})
-	e.fail(e.cc.FinalizeEvaluation(e.pe(openingOf()+2), "T1", estimate, e.estSalt(), nil), "role")
-	e.fail(e.cc.FinalizeEvaluation(e.ctx(openingOf()+2, RoleTECChair, "OtherPE", "t", ""), "T1", estimate, e.estSalt(), nil), "MSP")
+	e.fail(e.fe(e.pe(openAt()+2), "T1", estimate, e.estSalt(), nil), "role")
+	e.fail(e.fe(e.ctx(openAt()+2, RoleTECChair, "OtherPE", "t", ""), "T1", estimate, e.estSalt(), nil), "MSP")
 	e.fail(e.cc.CloseTender(e.anyone(0), "NOPE"), "not found")
 	// a cert with no role attribute at all
 	nr := &fakeCtx{stub: e.stub, id: &fakeID{id: "x", msp: peMSP, attrs: map[string]string{}}}
@@ -647,9 +682,9 @@ func TestEstimateMismatchRejected(t *testing.T) {
 	e := newEnv(t)
 	e.toOpened("T1", []int64{900000})
 	e.reveal("T1", "B1")
-	e.fail(e.cc.FinalizeEvaluation(e.tec(openingOf()+2), "T1", estimate+1, e.estSalt(), nil), "estimate commitment")
-	e.fail(e.cc.FinalizeEvaluation(e.tec(openingOf()+2), "T1", estimate, "bad", nil), "estimateSalt")
-	e.fail(e.cc.FinalizeEvaluation(e.tec(openingOf()+2), "T1", 0, e.estSalt(), nil), "officialEstimate")
+	e.fail(e.fe(e.tec(openAt()+2), "T1", estimate+1, e.estSalt(), nil), "estimate commitment")
+	e.fail(e.fe(e.tec(openAt()+2), "T1", estimate, "bad", nil), "estimateSalt")
+	e.fail(e.fe(e.tec(openAt()+2), "T1", 0, e.estSalt(), nil), "officialEstimate")
 	if e.tender("T1").Status != StOpened {
 		t.Fatal("status changed on rejected evaluation")
 	}
@@ -695,9 +730,9 @@ func TestEvaluationExclusionsAndNotRevealed(t *testing.T) {
 	// B3 never reveals: too early to finalize
 	e.fail(e.evaluate("T1", nil), "reveal window")
 	// B2 gets debarred meanwhile; B1 declared non-responsive by name -> none left after window
-	e.ok(e.cc.DebarBidder(e.registrar(openingOf()+day), "B2", openingOf()+30*day, "ORD"))
-	later := openingOf() + 3*day
-	e.ok(e.cc.FinalizeEvaluation(e.tec(later), "T1", estimate, e.estSalt(), []string{"B1", "B1"}))
+	e.ok(e.cc.DebarBidder(e.registrar(openAt()+day), "B2", openingOf()+RevealWindow+SkewGrace+30*day, "ORD"))
+	later := openingOf() + RevealWindow + SkewGrace
+	e.ok(e.fe(e.tec(later), "T1", estimate, e.estSalt(), []string{"B1", "B1"}))
 	tn := e.tender("T1")
 	if tn.Status != StFailed || !e.hasFlag("T1", FlagNoResponsiveBid) || !e.hasFlag("T1", FlagNotRevealed) || !e.hasFlag("T1", FlagDebarredExcluded) {
 		t.Fatalf("%s %v", tn.Status, e.flags("T1"))
@@ -705,7 +740,7 @@ func TestEvaluationExclusionsAndNotRevealed(t *testing.T) {
 	if !reflect.DeepEqual(tn.NonResponsive, []string{"B1"}) {
 		t.Fatalf("nonResponsive %v", tn.NonResponsive)
 	}
-	b3, _ := e.cc.GetBid(e.anyone(t0), "T1", "B3")
+	b3, _ := e.cc.GetBid(e.reader(t0), "T1", "B3")
 	if b3.Status != BsInvalid {
 		t.Fatal("unrevealed bid must be INVALID")
 	}
@@ -798,7 +833,7 @@ func TestListBidsSortedAndQueries(t *testing.T) {
 	for _, b := range []string{"B3", "B1", "B2"} {
 		e.bid("T1", b, 10)
 	}
-	bs, err := e.cc.ListBids(e.anyone(t0), "T1")
+	bs, err := e.cc.ListBids(e.reader(t0), "T1")
 	e.okQ(err)
 	if len(bs) != 3 || bs[0].BidderID != "B1" || bs[1].BidderID != "B2" || bs[2].BidderID != "B3" {
 		t.Fatalf("%+v", bs)
@@ -806,7 +841,7 @@ func TestListBidsSortedAndQueries(t *testing.T) {
 	if bs[0].Price != 0 {
 		t.Fatal("price must not be visible before reveal")
 	}
-	_, err = e.cc.GetBid(e.anyone(t0), "T1", "B9")
+	_, err = e.cc.GetBid(e.reader(t0), "T1", "B9")
 	e.fail(err, "not found")
 	_, err = e.cc.GetTender(e.anyone(t0), "NOPE")
 	e.fail(err, "not found")
@@ -820,63 +855,77 @@ func TestFlowGuards(t *testing.T) {
 	e := newEnv(t)
 	e.toEvaluated("T1", []int64{900000})
 	e.fail(e.cc.FinalizeAward(e.anyone(t0+400*day), "T1"), "AWARD_PROPOSED")
-	e.fail(e.cc.FileComplaint(e.bidder(openingOf()+3, "B1"), "T1", "C1", hx("g")), "AWARD_PROPOSED")
-	e.fail(e.cc.RecordPerformanceSecurity(e.bank(openingOf()+3), "T1", "P", 1), "AWARDED")
+	e.fail(e.cc.FileComplaint(e.bidder(openAt()+3, "B1"), "T1", "C1", hx("g")), "AWARD_PROPOSED")
+	e.fail(e.cc.RecordPerformanceSecurity(e.bank(openAt()+3), "T1", "P", 1), "AWARDED")
 	e.fail(e.evaluate("T1", nil), "OPENED")
 }
 
 func TestPerformanceSecurityAndLapse(t *testing.T) {
 	e := newEnv(t)
 	e.toEvaluated("T1", []int64{900000})
-	at := openingOf() + 2
+	at := openAt() + 2
 	e.ok(e.cc.ApproveAward(e.hope(at), "T1"))
-	end := e.standstillEnd("T1")
+	end := e.standstillEnd("T1") + SkewGrace
 	e.ok(e.cc.FinalizeAward(e.anyone(end), "T1"))
 	deadline := end + 28*day
 	e.fail(e.cc.FlagAwardLapsed(e.anyone(deadline), "T1"), "deadline")
+	e.fail(e.cc.FlagAwardLapsed(e.anyone(deadline+SkewGrace), "T1"), "deadline") // skew grace not over yet
 	e.fail(e.cc.RecordPerformanceSecurity(e.bank(deadline+1), "T1", "PS", 100), "deadline")
 	e.fail(e.cc.RecordPerformanceSecurity(e.bank(deadline), "T1", "", 100), "ref")
 	e.fail(e.cc.RecordPerformanceSecurity(e.pe(deadline), "T1", "PS", 100), "role")
-	e.ok(e.cc.FlagAwardLapsed(e.anyone(deadline+1), "T1"))
+	e.ok(e.cc.FlagAwardLapsed(e.anyone(deadline+SkewGrace+1), "T1"))
 	if !e.hasFlag("T1", FlagAwardLapsed) {
 		t.Fatal("AWARD_LAPSED missing")
+	}
+	// idempotent: a second call succeeds without a new event
+	if err := e.cc.FlagAwardLapsed(e.anyone(deadline+SkewGrace+9), "T1"); err != nil || e.stub.events != 0 {
+		t.Fatalf("second FlagAwardLapsed: err %v, events %d", err, e.stub.events)
 	}
 	e.ok(e.cc.RecordPerformanceSecurity(e.bank(deadline), "T1", "PS", 100)) // exactly at the deadline is on time
 	if e.tender("T1").Status != StContracted {
 		t.Fatal("not contracted")
 	}
-	e.fail(e.cc.FlagAwardLapsed(e.anyone(deadline+1), "T1"), "AWARDED")
+	e.fail(e.cc.FlagAwardLapsed(e.anyone(deadline+SkewGrace+1), "T1"), "AWARDED")
 }
 
 func TestMilestoneRulesAndLatePayment(t *testing.T) {
 	e := newEnv(t)
 	e.toEvaluated("T1", []int64{900000})
-	e.ok(e.cc.ApproveAward(e.hope(openingOf()+2), "T1"))
-	end := e.standstillEnd("T1")
+	e.ok(e.cc.ApproveAward(e.hope(openAt()+2), "T1"))
+	end := e.standstillEnd("T1") + SkewGrace
 	e.ok(e.cc.FinalizeAward(e.anyone(end), "T1"))
 	eng := func(ts int64) *fakeCtx { return e.ctx(ts, RoleEngineer, peMSP, "eng1", "") }
+	mon := func(ts int64) *fakeCtx { return e.ctx(ts, RoleMonitor, MSPCivil, "mon1", "") }
 	e.fail(e.cc.ApproveMilestone(eng(end), "T1", 1, hx("ev")), "CONTRACTED")
 	e.ok(e.cc.RecordPerformanceSecurity(e.bank(end), "T1", "PS", 100))
 	e.fail(e.cc.ApproveMilestone(eng(end), "T1", 0, hx("ev")), "milestone")
+	e.fail(e.cc.ApproveMilestone(eng(end), "T1", 2, hx("ev")), "outside the schedule")
 	e.fail(e.cc.ApproveMilestone(eng(end), "T1", 1, "bad"), "evidenceHash")
 	e.fail(e.cc.ApproveMilestone(e.bidder(end, "B1"), "T1", 1, hx("ev")), "role")
-	e.fail(e.cc.ApproveMilestone(e.ctx(end, RolePEOfficial, "OtherPE", "p", ""), "T1", 1, hx("ev")), "MSP")
+	// H2: an engineer of another org and a monitor of the wrong org are refused; PE_OFFICIAL no longer approves
+	e.fail(e.cc.ApproveMilestone(e.ctx(end, RoleEngineer, "OtherPE", "p", ""), "T1", 1, hx("ev")), "MSP")
+	e.fail(e.cc.ApproveMilestone(e.ctx(end, RoleMonitor, peMSP, "m", ""), "T1", 1, hx("ev")), "MSP")
+	e.fail(e.cc.ApproveMilestone(e.pe(end), "T1", 1, hx("ev")), "may not approve")
 	e.ok(e.cc.ApproveMilestone(eng(end), "T1", 1, hx("ev")))
 	// the same role twice does not count as two approvals
 	e.fail(e.cc.ApproveMilestone(eng(end+1), "T1", 1, hx("ev")), "already approved")
-	e.fail(e.cc.ApproveMilestone(e.pe(end+1), "T1", 1, hx("other")), "evidence")
+	e.fail(e.cc.ApproveMilestone(mon(end+1), "T1", 1, hx("other")), "evidence")
 	e.fail(e.cc.RecordPayment(e.ctx(end, RoleOracleIBAS, MSPFinance, "f", ""), "T1", 1, "P"), "APPROVED")
-	e.ok(e.cc.ApproveMilestone(e.pe(end+day), "T1", 1, hx("ev")))
+	e.ok(e.cc.ApproveMilestone(mon(end+day), "T1", 1, hx("ev")))
 	if e.stub.eventName != EvtPaymentRequested {
 		t.Fatal(e.stub.eventName)
 	}
-	e.fail(e.cc.ApproveMilestone(e.ctx(end, RoleMonitor, "M", "m", ""), "T1", 1, hx("ev")), "PENDING")
+	e.fail(e.cc.ApproveMilestone(mon(end), "T1", 1, hx("ev")), "PENDING")
 	approvedAt := end + day
 	e.fail(e.cc.RecordPayment(e.ctx(approvedAt, RoleOracleBank, MSPBank, "f", ""), "T1", 1, "P"), "role")
 	e.fail(e.cc.RecordPayment(e.ctx(approvedAt, RoleOracleIBAS, MSPFinance, "f", ""), "T1", 1, ""), "paymentRef")
+	e.fail(e.cc.RecordPayment(e.ctx(approvedAt, RoleOracleIBAS, MSPFinance, "f", ""), "T1", 2, "P"), "outside the schedule")
 	e.ok(e.cc.RecordPayment(e.ctx(approvedAt+30*day+1, RoleOracleIBAS, MSPFinance, "f", ""), "T1", 1, "P1"))
 	if !e.hasFlag("T1", FlagLatePayment) {
 		t.Fatal("LATE_PAYMENT missing")
+	}
+	if m, err := e.cc.GetMilestone(e.anyone(t0), "T1", 1); err != nil || m.Amount != 900000 {
+		t.Fatalf("scheduled amount not stored: %+v %v", m, err)
 	}
 	e.fail(e.cc.RecordPayment(e.ctx(approvedAt, RoleOracleIBAS, MSPFinance, "f", ""), "T1", 1, "P2"), "APPROVED")
 }
@@ -894,9 +943,9 @@ func TestContractRegistersWithContractAPI(t *testing.T) {
 func TestTOCRevealWithWrongPriceErrorsAndKeepsBidCommitted(t *testing.T) {
 	e := newEnv(t)
 	e.toOpened("T1", []int64{900})
-	_, err := e.cc.RevealBid(e.toc(openingOf()+1, 1), "T1", "B1", 1, e.salts["T1B1"])
+	_, err := e.cc.RevealBid(e.toc(openAt()+1, 1), "T1", "B1", 1, e.salts["T1B1"])
 	e.fail(err, "mismatch")
-	b, _ := e.cc.GetBid(e.anyone(t0), "T1", "B1")
+	b, _ := e.cc.GetBid(e.reader(t0), "T1", "B1")
 	if b.Status != BsCommitted || e.hasFlag("T1", FlagCommitmentMismatch) {
 		t.Fatalf("TOC mismatch must not invalidate: %+v %v", b, e.flags("T1"))
 	}
@@ -921,14 +970,14 @@ func TestAmendClearsExpiredBidSecurity(t *testing.T) {
 	e.ok(e.cc.RecordBidSecurity(e.bank(t0+day), "T1", "B1", "BG1", secAmt, closingOf()+120*day))
 	e.ok(e.cc.RecordBidSecurity(e.bank(t0+day), "T1", "B2", "BG2", secAmt, closingOf()+130*day))
 	e.ok(e.cc.AmendTender(e.pe(t0+2*day), "T1", hx("d2"), closingOf()+5*day, hx("why")))
-	b1, _ := e.cc.GetBid(e.anyone(t0), "T1", "B1")
-	b2, _ := e.cc.GetBid(e.anyone(t0), "T1", "B2")
+	b1, _ := e.cc.GetBid(e.reader(t0), "T1", "B1")
+	b2, _ := e.cc.GetBid(e.reader(t0), "T1", "B2")
 	if b1.SecurityVerified || !b2.SecurityVerified {
 		t.Fatalf("B1 verified=%v (want false), B2 verified=%v (want true)", b1.SecurityVerified, b2.SecurityVerified)
 	}
 	// extension of zero keeps security
 	e.ok(e.cc.AmendTender(e.pe(t0+3*day), "T1", hx("d3"), closingOf()+5*day, hx("why")))
-	b2, _ = e.cc.GetBid(e.anyone(t0), "T1", "B2")
+	b2, _ = e.cc.GetBid(e.reader(t0), "T1", "B2")
 	if !b2.SecurityVerified {
 		t.Fatal("security cleared without a deadline change")
 	}

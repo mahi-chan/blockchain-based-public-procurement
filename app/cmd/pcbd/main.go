@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"pcbd/internal/fabric"
@@ -95,8 +96,9 @@ Commands:
                            commit to a bid (bidder ID from the certificate); saves the salt locally
   reveal --tender T [--bidder B]
                            reveal a bid from the saved secret (RevealBid)
-  finalize-evaluation --tender T [--non-responsive B1,B2] [--endorsers org1,org2]
-                           open the estimate commitment from the saved secret (FinalizeEvaluation)
+  finalize-evaluation --tender T --milestones A1,A2,... [--non-responsive B1,B2] [--endorsers org1,org2]
+                           open the estimate commitment from the saved secret (FinalizeEvaluation);
+                           --milestones is the payment schedule (one amount per milestone, summing to the winning price)
   verify-bid --tender T --commitment C
                            check a commitment against the sealed Merkle root
   flags <tender>           list transparency flags raised on a tender
@@ -469,9 +471,10 @@ func (c *cli) flags(args []string) error {
 }
 
 func (c *cli) finalizeEvaluation(args []string) error {
-	var tender, nonResp, endorsers string
+	var tender, nonResp, endorsers, milestones string
 	if err := c.subFlags("finalize-evaluation", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&tender, "tender", "", "")
+		fs.StringVar(&milestones, "milestones", "", "")
 		fs.StringVar(&nonResp, "non-responsive", "", "")
 		fs.StringVar(&endorsers, "endorsers", "", "")
 	}); err != nil {
@@ -491,13 +494,28 @@ func (c *cli) finalizeEvaluation(args []string) error {
 	if err != nil {
 		return err
 	}
+	var amounts []int64
+	for _, m := range splitList(milestones) {
+		v, err := strconv.ParseInt(m, 10, 64)
+		if err != nil {
+			return usageError(fmt.Sprintf("finalize-evaluation: --milestones must be comma-separated whole amounts, got %q", m))
+		}
+		amounts = append(amounts, v)
+	}
+	if len(amounts) == 0 {
+		return usageError("finalize-evaluation: --milestones is required (the payment schedule, summing to the winning price)")
+	}
+	schedJSON, err := json.Marshal(amounts)
+	if err != nil {
+		return err
+	}
 	orgs := splitList(endorsers)
 	l, err := c.d.connect(c.network, c.as)
 	if err != nil {
 		return err
 	}
 	defer l.Close()
-	fnArgs := []string{tender, fmt.Sprint(sec.Price), sec.Salt, string(listJSON)}
+	fnArgs := []string{tender, fmt.Sprint(sec.Price), sec.Salt, string(listJSON), string(schedJSON)}
 	var res []byte
 	if len(orgs) > 0 {
 		res, err = l.SubmitWithOrgs(orgs, "FinalizeEvaluation", fnArgs...)
