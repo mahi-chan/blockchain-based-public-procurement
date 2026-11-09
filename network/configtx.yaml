@@ -1,11 +1,11 @@
 # Channel configuration for ProcureChain-BD (report 5.4, 6). Paths are relative to this file's directory
-# (FABRIC_CFG_PATH=network/ when running configtxgen). cryptogen output must exist first (scripts/crypto.sh).
+# (FABRIC_CFG_PATH=network/ when running configtxgen). the public MSPs in exchange/ must exist first (scripts/crypto.sh, org-bootstrap.sh).
 ---
 Organizations:
   - &BPPAOrderer
     Name: BPPAOrderer
     ID: BPPAOrdererMSP
-    MSPDir: organizations/ordererOrganizations/ord-bppa.pcbd.bd/msp
+    MSPDir: exchange/bppa/ordererOrganizations/ord-bppa.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -21,7 +21,7 @@ Organizations:
   - &BCCOrderer
     Name: BCCOrderer
     ID: BCCOrdererMSP
-    MSPDir: organizations/ordererOrganizations/ord-bcc.pcbd.bd/msp
+    MSPDir: exchange/bcc/ordererOrganizations/ord-bcc.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -37,7 +37,7 @@ Organizations:
   - &CAGOrderer
     Name: CAGOrderer
     ID: CAGOrdererMSP
-    MSPDir: organizations/ordererOrganizations/ord-cag.pcbd.bd/msp
+    MSPDir: exchange/cag/ordererOrganizations/ord-cag.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -53,7 +53,7 @@ Organizations:
   - &ACCOrderer
     Name: ACCOrderer
     ID: ACCOrdererMSP
-    MSPDir: organizations/ordererOrganizations/ord-acc.pcbd.bd/msp
+    MSPDir: exchange/acc/ordererOrganizations/ord-acc.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -69,7 +69,7 @@ Organizations:
   - &CivilOrderer
     Name: CivilOrderer
     ID: CivilOrdererMSP
-    MSPDir: organizations/ordererOrganizations/ord-civil.pcbd.bd/msp
+    MSPDir: exchange/civil/ordererOrganizations/ord-civil.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -85,7 +85,7 @@ Organizations:
   - &BBOrderer
     Name: BBOrderer
     ID: BBOrdererMSP
-    MSPDir: organizations/ordererOrganizations/ord-bb.pcbd.bd/msp
+    MSPDir: exchange/bb/ordererOrganizations/ord-bb.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -101,7 +101,7 @@ Organizations:
   - &FinanceOrderer
     Name: FinanceOrderer
     ID: FinanceOrdererMSP
-    MSPDir: organizations/ordererOrganizations/ord-finance.pcbd.bd/msp
+    MSPDir: exchange/finance/ordererOrganizations/ord-finance.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -117,7 +117,7 @@ Organizations:
   - &BPPA
     Name: BPPA
     ID: BPPAMSP
-    MSPDir: organizations/peerOrganizations/bppa.pcbd.bd/msp
+    MSPDir: exchange/bppa/peerOrganizations/bppa.pcbd.bd/msp
     Policies:
       # D2 bid privacy: BPPA's plain clients are the bidders (BIDDER role), so the org's Readers are its peer and its
       # admins only. Channel Readers gate block delivery at the orderers and qscc/event/discovery at the peers, so a
@@ -141,7 +141,7 @@ Organizations:
   - &BCC
     Name: BCC
     ID: BCCMSP
-    MSPDir: organizations/peerOrganizations/bcc.pcbd.bd/msp
+    MSPDir: exchange/bcc/peerOrganizations/bcc.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -161,7 +161,7 @@ Organizations:
   - &CAG
     Name: CAG
     ID: CAGMSP
-    MSPDir: organizations/peerOrganizations/cag.pcbd.bd/msp
+    MSPDir: exchange/cag/peerOrganizations/cag.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -181,7 +181,7 @@ Organizations:
   - &ACC
     Name: ACC
     ID: ACCMSP
-    MSPDir: organizations/peerOrganizations/acc.pcbd.bd/msp
+    MSPDir: exchange/acc/peerOrganizations/acc.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -201,7 +201,7 @@ Organizations:
   - &Civil
     Name: Civil
     ID: CivilMSP
-    MSPDir: organizations/peerOrganizations/civil.pcbd.bd/msp
+    MSPDir: exchange/civil/peerOrganizations/civil.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -221,7 +221,7 @@ Organizations:
   - &BB
     Name: BB
     ID: BankOracleMSP
-    MSPDir: organizations/peerOrganizations/bb.pcbd.bd/msp
+    MSPDir: exchange/bb/peerOrganizations/bb.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -238,7 +238,7 @@ Organizations:
   - &Finance
     Name: Finance
     ID: FinanceMSP
-    MSPDir: organizations/peerOrganizations/finance.pcbd.bd/msp
+    MSPDir: exchange/finance/peerOrganizations/finance.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -255,7 +255,7 @@ Organizations:
   - &LGED
     Name: LGED
     ID: LGEDMSP
-    MSPDir: organizations/peerOrganizations/lged.pcbd.bd/msp
+    MSPDir: exchange/lged/peerOrganizations/lged.pcbd.bd/msp
     Policies:
       Readers:
         Type: Signature
@@ -371,51 +371,51 @@ Orderer: &OrdererDefaults
       Host: orderer.ord-bppa.pcbd.bd
       Port: 7050
       MSPID: BPPAOrdererMSP
-      Identity: organizations/ordererOrganizations/ord-bppa.pcbd.bd/orderers/orderer.ord-bppa.pcbd.bd/msp/signcerts/orderer.ord-bppa.pcbd.bd-cert.pem
-      ClientTLSCert: organizations/ordererOrganizations/ord-bppa.pcbd.bd/orderers/orderer.ord-bppa.pcbd.bd/tls/server.crt
-      ServerTLSCert: organizations/ordererOrganizations/ord-bppa.pcbd.bd/orderers/orderer.ord-bppa.pcbd.bd/tls/server.crt
+      Identity: exchange/bppa/ordererOrganizations/ord-bppa.pcbd.bd/orderers/orderer.ord-bppa.pcbd.bd/msp/signcerts/orderer.ord-bppa.pcbd.bd-cert.pem
+      ClientTLSCert: exchange/bppa/ordererOrganizations/ord-bppa.pcbd.bd/orderers/orderer.ord-bppa.pcbd.bd/tls/server.crt
+      ServerTLSCert: exchange/bppa/ordererOrganizations/ord-bppa.pcbd.bd/orderers/orderer.ord-bppa.pcbd.bd/tls/server.crt
     - ID: 2
       Host: orderer.ord-bcc.pcbd.bd
       Port: 7050
       MSPID: BCCOrdererMSP
-      Identity: organizations/ordererOrganizations/ord-bcc.pcbd.bd/orderers/orderer.ord-bcc.pcbd.bd/msp/signcerts/orderer.ord-bcc.pcbd.bd-cert.pem
-      ClientTLSCert: organizations/ordererOrganizations/ord-bcc.pcbd.bd/orderers/orderer.ord-bcc.pcbd.bd/tls/server.crt
-      ServerTLSCert: organizations/ordererOrganizations/ord-bcc.pcbd.bd/orderers/orderer.ord-bcc.pcbd.bd/tls/server.crt
+      Identity: exchange/bcc/ordererOrganizations/ord-bcc.pcbd.bd/orderers/orderer.ord-bcc.pcbd.bd/msp/signcerts/orderer.ord-bcc.pcbd.bd-cert.pem
+      ClientTLSCert: exchange/bcc/ordererOrganizations/ord-bcc.pcbd.bd/orderers/orderer.ord-bcc.pcbd.bd/tls/server.crt
+      ServerTLSCert: exchange/bcc/ordererOrganizations/ord-bcc.pcbd.bd/orderers/orderer.ord-bcc.pcbd.bd/tls/server.crt
     - ID: 3
       Host: orderer.ord-cag.pcbd.bd
       Port: 7050
       MSPID: CAGOrdererMSP
-      Identity: organizations/ordererOrganizations/ord-cag.pcbd.bd/orderers/orderer.ord-cag.pcbd.bd/msp/signcerts/orderer.ord-cag.pcbd.bd-cert.pem
-      ClientTLSCert: organizations/ordererOrganizations/ord-cag.pcbd.bd/orderers/orderer.ord-cag.pcbd.bd/tls/server.crt
-      ServerTLSCert: organizations/ordererOrganizations/ord-cag.pcbd.bd/orderers/orderer.ord-cag.pcbd.bd/tls/server.crt
+      Identity: exchange/cag/ordererOrganizations/ord-cag.pcbd.bd/orderers/orderer.ord-cag.pcbd.bd/msp/signcerts/orderer.ord-cag.pcbd.bd-cert.pem
+      ClientTLSCert: exchange/cag/ordererOrganizations/ord-cag.pcbd.bd/orderers/orderer.ord-cag.pcbd.bd/tls/server.crt
+      ServerTLSCert: exchange/cag/ordererOrganizations/ord-cag.pcbd.bd/orderers/orderer.ord-cag.pcbd.bd/tls/server.crt
     - ID: 4
       Host: orderer.ord-acc.pcbd.bd
       Port: 7050
       MSPID: ACCOrdererMSP
-      Identity: organizations/ordererOrganizations/ord-acc.pcbd.bd/orderers/orderer.ord-acc.pcbd.bd/msp/signcerts/orderer.ord-acc.pcbd.bd-cert.pem
-      ClientTLSCert: organizations/ordererOrganizations/ord-acc.pcbd.bd/orderers/orderer.ord-acc.pcbd.bd/tls/server.crt
-      ServerTLSCert: organizations/ordererOrganizations/ord-acc.pcbd.bd/orderers/orderer.ord-acc.pcbd.bd/tls/server.crt
+      Identity: exchange/acc/ordererOrganizations/ord-acc.pcbd.bd/orderers/orderer.ord-acc.pcbd.bd/msp/signcerts/orderer.ord-acc.pcbd.bd-cert.pem
+      ClientTLSCert: exchange/acc/ordererOrganizations/ord-acc.pcbd.bd/orderers/orderer.ord-acc.pcbd.bd/tls/server.crt
+      ServerTLSCert: exchange/acc/ordererOrganizations/ord-acc.pcbd.bd/orderers/orderer.ord-acc.pcbd.bd/tls/server.crt
     - ID: 5
       Host: orderer.ord-civil.pcbd.bd
       Port: 7050
       MSPID: CivilOrdererMSP
-      Identity: organizations/ordererOrganizations/ord-civil.pcbd.bd/orderers/orderer.ord-civil.pcbd.bd/msp/signcerts/orderer.ord-civil.pcbd.bd-cert.pem
-      ClientTLSCert: organizations/ordererOrganizations/ord-civil.pcbd.bd/orderers/orderer.ord-civil.pcbd.bd/tls/server.crt
-      ServerTLSCert: organizations/ordererOrganizations/ord-civil.pcbd.bd/orderers/orderer.ord-civil.pcbd.bd/tls/server.crt
+      Identity: exchange/civil/ordererOrganizations/ord-civil.pcbd.bd/orderers/orderer.ord-civil.pcbd.bd/msp/signcerts/orderer.ord-civil.pcbd.bd-cert.pem
+      ClientTLSCert: exchange/civil/ordererOrganizations/ord-civil.pcbd.bd/orderers/orderer.ord-civil.pcbd.bd/tls/server.crt
+      ServerTLSCert: exchange/civil/ordererOrganizations/ord-civil.pcbd.bd/orderers/orderer.ord-civil.pcbd.bd/tls/server.crt
     - ID: 6
       Host: orderer.ord-bb.pcbd.bd
       Port: 7050
       MSPID: BBOrdererMSP
-      Identity: organizations/ordererOrganizations/ord-bb.pcbd.bd/orderers/orderer.ord-bb.pcbd.bd/msp/signcerts/orderer.ord-bb.pcbd.bd-cert.pem
-      ClientTLSCert: organizations/ordererOrganizations/ord-bb.pcbd.bd/orderers/orderer.ord-bb.pcbd.bd/tls/server.crt
-      ServerTLSCert: organizations/ordererOrganizations/ord-bb.pcbd.bd/orderers/orderer.ord-bb.pcbd.bd/tls/server.crt
+      Identity: exchange/bb/ordererOrganizations/ord-bb.pcbd.bd/orderers/orderer.ord-bb.pcbd.bd/msp/signcerts/orderer.ord-bb.pcbd.bd-cert.pem
+      ClientTLSCert: exchange/bb/ordererOrganizations/ord-bb.pcbd.bd/orderers/orderer.ord-bb.pcbd.bd/tls/server.crt
+      ServerTLSCert: exchange/bb/ordererOrganizations/ord-bb.pcbd.bd/orderers/orderer.ord-bb.pcbd.bd/tls/server.crt
     - ID: 7
       Host: orderer.ord-finance.pcbd.bd
       Port: 7050
       MSPID: FinanceOrdererMSP
-      Identity: organizations/ordererOrganizations/ord-finance.pcbd.bd/orderers/orderer.ord-finance.pcbd.bd/msp/signcerts/orderer.ord-finance.pcbd.bd-cert.pem
-      ClientTLSCert: organizations/ordererOrganizations/ord-finance.pcbd.bd/orderers/orderer.ord-finance.pcbd.bd/tls/server.crt
-      ServerTLSCert: organizations/ordererOrganizations/ord-finance.pcbd.bd/orderers/orderer.ord-finance.pcbd.bd/tls/server.crt
+      Identity: exchange/finance/ordererOrganizations/ord-finance.pcbd.bd/orderers/orderer.ord-finance.pcbd.bd/msp/signcerts/orderer.ord-finance.pcbd.bd-cert.pem
+      ClientTLSCert: exchange/finance/ordererOrganizations/ord-finance.pcbd.bd/orderers/orderer.ord-finance.pcbd.bd/tls/server.crt
+      ServerTLSCert: exchange/finance/ordererOrganizations/ord-finance.pcbd.bd/orderers/orderer.ord-finance.pcbd.bd/tls/server.crt
 
 Channel: &ChannelDefaults
   Policies:
