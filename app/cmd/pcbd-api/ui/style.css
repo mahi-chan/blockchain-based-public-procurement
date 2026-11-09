@@ -1,0 +1,18 @@
+body{font-family:system-ui,sans-serif;margin:0;color:#222}
+header,main,footer{max-width:960px;margin:auto;padding:.5rem 1rem}
+header{border-bottom:2px solid #0a5}
+table{border-collapse:collapse;width:100%}
+th,td{border-bottom:1px solid #ddd;padding:.4rem;text-align:left}
+tbody tr{cursor:pointer}tbody tr:hover{background:#f3f8f5}
+.badge{background:#c33;color:#fff;border-radius:1em;padding:0 .6em;font-size:.85em}
+.badge.zero{background:#999}
+.ok{color:#fff;background:#0a5;padding:.3rem .6rem;border-radius:4px}
+.bad{color:#fff;background:#c33;padding:.3rem .6rem;border-radius:4px}
+input{padding:.3rem;margin:0 .5rem .5rem 0}
+footer{color:#555;font-size:.85rem;border-top:1px solid #ddd;margin-top:2rem}
+/* phones: 64-hex commitments and the tender table must not widen the page */
+#bids li,dd{overflow-wrap:anywhere}
+label{display:inline-block;max-width:100%}
+input{max-width:100%;box-sizing:border-box}
+#vc{width:100%}
+@media (max-width:600px){table{display:block;overflow-x:auto}}
