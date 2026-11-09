@@ -32,10 +32,11 @@ Phases 1–6 built; main runs live in CI on every push: full network up (7 Smart
 - PR #14 B5 CI: only secrets named in .ci/config INTEGRATION_SECRETS reach stage 5 (template in ~/dotclaude, uncommitted there). GitHub environments not used: private repos need a paid plan.
 - PR #15 D3 per-org key bootstrap (openssl per org, only public MSP parts in network/exchange/, cryptogen removed; live up/channel/enroll/deploy/smoke passed locally); needs CI + review. Known limit: CA signs with the org root (no intermediate); HSM documented, not built.
 - PR (docs/d1-opening-wording): report §4.4, plan and network README say 3-of-5 per D1; report still 15 pages.
+- Phase 9 perf bench (branch impl/phase-9-perf, PR open): app/cmd/pcbd-bench + perf/ (live 7-orderer runs; summary.md). Finding: SubmitBid on one shared tender gets PHANTOM_READ_CONFLICT under concurrency (range scan of bids); decide whether to retry client-side or accept.
 
 ## Next
 - Merge order: #5 → #12 (merge main, review) → #14, #15, docs PR
-- Phases 7–10 (dashboard, more e2e tests, full Phase 9 bench, remaining doc fixes below)
+- Phases 7–8, 10 (dashboard, more e2e tests, remaining doc fixes below)
 - You: report submission (name / student ID / teacher name, check .docx ≤15 pages, zip chaincode/, send email)
 
 ## Open questions
