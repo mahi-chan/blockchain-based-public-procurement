@@ -19,7 +19,7 @@ Chaincode at main after PR #20 (SubmitBid checks duplicate commitments by a poin
 Shared and per-worker tenders now perform alike (differences are within run-to-run noise): bidders no longer
 conflict on a shared tender.
 
-## Before PR #20 (commit ff4d5f3): contention baseline
+## Before PR #20 (chaincode of main at e7a565c, measured with bench commit ff4d5f3): contention baseline
 
 `SubmitBid` range-scanned the tender's bids, so bidders sharing a tender failed with `PHANTOM_READ_CONFLICT` when
 their bids landed in the same block. Same machine and setup, mean of 3 runs (superseded by the table above):

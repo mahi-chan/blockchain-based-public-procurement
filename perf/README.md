@@ -30,7 +30,7 @@ tender's `closingAt` (2 h by default, `--closing` to change); the run is bounded
 ## Shared tender vs `--spread`
 
 Since PR #20 `SubmitBid` checks duplicate commitments with a point read, so bidders sharing one tender no longer
-conflict. Before it (commit ff4d5f3) the check range-scanned the tender's bids and concurrent bidders failed with
+conflict. Before it (chaincode at e7a565c) the check range-scanned the tender's bids and concurrent bidders failed with
 `PHANTOM_READ_CONFLICT`; that baseline is kept in `results/summary.md`. `--spread` (one tender per worker) remains
 as a control to separate tender contention from platform throughput. `results/runs.log` holds the verbatim `RESULT`
 lines (the `spread=` field says which variant) and `summary.md` the means.
