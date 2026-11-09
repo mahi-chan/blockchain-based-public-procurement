@@ -87,7 +87,12 @@ func (e *env) tx(t *testing.T, user, fn string, args ...string) string {
 // txFail submits as user and requires an error whose message contains want.
 func (e *env) txFail(t *testing.T, want, user, fn string, args ...string) {
 	t.Helper()
-	_, err := e.as(t, user).Submit(fn, args...)
+	var err error
+	for n := 0; n < 3; n++ { // a read conflict says nothing about the call: submit again
+		if _, err = e.as(t, user).Submit(fn, args...); err == nil || !strings.Contains(fabric.ErrorMessage(err), "_READ_CONFLICT") {
+			break
+		}
+	}
 	mustFail(t, err, want, fn)
 }
 
@@ -336,7 +341,7 @@ func (e *env) publishKey(t *testing.T, tag string, minBidders int, estimate, clo
 		t.Fatal(err)
 	}
 	td := &tend{id: uid(tag), est: estimate, salt: salt}
-	td.closing = time.Now().Unix() + closeIn
+	td.closing = time.Now().Unix() + closeIn // computed right before the submit: the minimum period is checked against the tx time
 	td.opening = td.closing + day
 	e.tx(t, "lged/pe1", "PublishTender", td.id, "e2e "+td.id, "RFQ", sha("doc-"+td.id),
 		sealed.EstimateCommitment(td.id, estimate, salt), "10000", strconv.Itoa(minBidders),

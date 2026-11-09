@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,8 +19,8 @@ import (
 )
 
 const (
-	closeShort = 7*day + 10 // a tender nobody bids on
-	closeBids  = 7*day + 30 // room for a few sequential bids before closing
+	closeShort = 7*day + 40 // a tender nobody bids on
+	closeBids  = 7*day + 70 // room for a few sequential bids before closing
 )
 
 // scenarios runs the end-to-end scenario tests on the live network after the demo (the demo leaves LGED on the
@@ -31,7 +32,9 @@ func scenarios(t *testing.T, root string) {
 	for n := 1; n <= 5; n++ {                                        // a no-op after the demo; lets the scenarios run on a bare network (PCBD_E2E_REUSE=1)
 		b := strconv.Itoa(n)
 		der := sha256.Sum256(e.as(t, "bppa/bidder"+b).Identity().Cert.Raw)
-		_, _ = e.as(t, "bppa/registrar1").Submit("RegisterBidder", "B00"+b, sha("REG-B00"+b), hex.EncodeToString(der[:])) // "already registered" is fine
+		if _, err := e.as(t, "bppa/registrar1").SubmitIdempotent("RegisterBidder", "B00"+b, sha("REG-B00"+b), hex.EncodeToString(der[:])); err != nil && !strings.Contains(fabric.ErrorMessage(err), "already registered") {
+			t.Fatalf("RegisterBidder B00%s: %s", b, fabric.ErrorMessage(err))
+		}
 	}
 	cases := []struct {
 		name string
@@ -194,7 +197,7 @@ func testMismatchAndNotRevealed(t *testing.T, e *env) {
 	}
 	e.waitBid(t, td.id, "B001", "INVALID")
 	e.waitFlag(t, td.id, "COMMITMENT_MISMATCH", "B001")
-	e.txFail(t, "", "lged/tec1", "FinalizeEvaluation", td.id, strconv.FormatInt(td.est, 10), td.salt, "[]", "[]") // B2 still COMMITTED inside the window
+	e.txFail(t, "reveal window still open", "lged/tec1", "FinalizeEvaluation", td.id, strconv.FormatInt(td.est, 10), td.salt, "[]", "[]") // B2 still COMMITTED inside the window
 	waitPast(td.opening + revealWindow)
 	e.evaluate(t, td)
 	e.waitBid(t, td.id, "B002", "INVALID")
@@ -313,7 +316,7 @@ func testLatePayment(t *testing.T, e *env) {
 
 func testExpireTender(t *testing.T, e *env) {
 	td := e.publish(t, "expire", 3, 1000000, closeShort)
-	e.txFail(t, "", "civil/public", "ExpireTender", td.id) // too early
+	e.txFail(t, "not stuck yet", "civil/public", "ExpireTender", td.id) // too early
 	waitPast(td.opening + 30*day)
 	e.tx(t, "civil/public", "ExpireTender", td.id)
 	e.waitFlag(t, td.id, "TENDER_EXPIRED", "")
@@ -330,13 +333,13 @@ func testWrongRoles(t *testing.T, e *env) {
 	e.txFail(t, "role", "bppa/registrar1", "RecordBidSecurity", td.id, "B001", "BG", "10000", strconv.FormatInt(td.closing+121*day, 10))
 	e.txFail(t, "role", "cag/toc-cag", "FinalizeEvaluation", td.id, strconv.FormatInt(td.est, 10), td.salt, "[]", "[]")
 	e.txFail(t, "role", "lged/eng1", "RecordPayment", td.id, "1", "REF")
-	e.txFail(t, "", "bppa/registrar1", "RegisterProcuringEntity", "CAGMSP") // oversight bodies are reserved
+	e.txFail(t, "oversight body", "bppa/registrar1", "RegisterProcuringEntity", "CAGMSP") // oversight bodies are reserved
 }
 
 func testDeadlineEdges(t *testing.T, e *env) {
 	td := e.publish(t, "edges", 3, 1000000, closeShort)
-	e.placeBids(t, td, newBidr("bppa/bidder1", 950000, false, false)) // well before closing
-	e.txFail(t, "", "civil/public", "CloseTender", td.id)             // before closing
+	e.placeBids(t, td, newBidr("bppa/bidder1", 950000, false, false))          // well before closing
+	e.txFail(t, "closingAt not reached", "civil/public", "CloseTender", td.id) // before closing
 	waitPast(td.closing)
 	e.txFail(t, "closed", "bppa/bidder2", "SubmitBid", td.id, sha("late"), "ipfs://e2e/late")
 }
@@ -464,11 +467,17 @@ func testThresholdOpening(t *testing.T, e *env) {
 	}
 	e.waitBid(t, td.id, b.id, "REVEALED")
 
-	// content addressing: modified bytes cannot sit behind the CID on chain
+	// a modified package cannot stand in for the one anchored on chain: its CID differs from the on-chain
+	// packageCID (content addressing) and the key does not open it (AES-GCM authentication)
 	tampered := append([]byte{}, raw...)
 	tampered[len(tampered)/2] ^= 1
-	if cid, err := kubo.Add(tampered); err != nil || cid == cids[b.id] {
-		t.Fatalf("modified package has CID %q (err %v), want one different from %s", cid, err, cids[b.id])
+	if cid, err := kubo.Add(tampered); err != nil || cid == onChain.PackageCID {
+		t.Fatalf("modified package has CID %q (err %v), want one different from the on-chain %s", cid, err, onChain.PackageCID)
+	}
+	if bad, err := sealed.ParsePackage(tampered); err == nil {
+		if _, err := sealed.DecryptWithS(bad, s); err == nil {
+			t.Fatal("a modified package decrypted")
+		}
 	}
 }
 

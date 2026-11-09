@@ -27,6 +27,7 @@ Phases 1–6 built; main runs live in CI on every push: full network up (7 Smart
 - Branch + PR per phase, code-reviewer + security-reviewer before merge; merging needs the user's OK
 
 ## In progress
+- PR #21 Phase 8 e2e scenarios (2026-11-09): live run passed locally (707 s) after the cross-peer sync fix; applying code-review fixes (closing-time margins, exact failure reasons in txFail, conflict retry, RegisterBidder errors, chain-relevant tamper check), then CI and merge. Phase 9 (PR #19) merged; flaky KeyHash test fix PR #22 awaits the user's OK to merge; Phase 10 docs PR in progress.
 - PR #5 Phase 6 oracles + B4 (bank re-issue on amend, IBAS cursor, scheduled-amount payments, coi refuses redacted lists): CI green, security review APPROVE; code review running; then the user's OK to merge.
 - PR #12 B2 client (D1 3-of-5 defaults, reveal pre-check, read-conflict retry, price not in argv, wipe guard): gosec G404 fixed, main merged, CI running; needs review after #5 lands (demo.sh overlap).
 - PR #14 B5 CI: only secrets named in .ci/config INTEGRATION_SECRETS reach stage 5 (template in ~/dotclaude, uncommitted there). GitHub environments not used: private repos need a paid plan.
