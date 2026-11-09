@@ -12,6 +12,7 @@
 #                               Each set gets an extra `go vet -tags` + `go test -race -tags` run per module in stage 2,
 #                               as its own log group.
 #     INTEGRATION_TIMEOUT_MIN   timeout of stage 5 in minutes, 1-360 (default 30).
+#     INTEGRATION_SECRETS       repository secrets stage 5 exports as env vars, e.g. "API_KEY DB_URL" (default: none).
 #     FUZZ_TIME                 Go only. Go duration per fuzz target (e.g. 20s, 1m30s); 0 or absent = off. Stage 2 then finds
 #                               every `func FuzzX` in *_test.go per module and runs `go test -run=^$ -fuzz=^FuzzX$
 #                               -fuzztime=$FUZZ_TIME <package dir>` for each, one log group per target. A crash fails the
@@ -383,20 +384,27 @@ jobs:
           cache-dependency-path: |
             **/go.mod
             **/go.sum
-      - name: Load repository secrets as environment variables
+      - name: Load the secrets named in .ci/config INTEGRATION_SECRETS (none by default)
         env:
-          ALL_SECRETS: ${{ toJSON(secrets) }}   # values stay masked in logs
+          ALL_SECRETS: ${{ toJSON(secrets) }}   # visible to this step only; only listed names reach GITHUB_ENV
         run: |
           echo "$ALL_SECRETS" | python3 -c '
-          import json, os, sys
+          import json, os, re, sys
           d = json.load(sys.stdin)
+          want = []
+          if os.path.isfile(".ci/config"):
+              for line in open(".ci/config", encoding="utf-8"):
+                  m = re.match(r"\s*INTEGRATION_SECRETS\s*=(.*)", line)
+                  if m:
+                      want = [w for w in re.split(r"[\s,]+", m.group(1).split("#")[0].strip().strip(chr(34) + chr(39))) if w]
+          bad = [w for w in want if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", w) or w.upper() == "GITHUB_TOKEN"]
+          missing = [w for w in want if w not in bad and w not in d]
+          if bad or missing:
+              sys.exit(f"INTEGRATION_SECRETS: invalid names {bad}, not set in the repository {missing}")
           with open(os.environ["GITHUB_ENV"], "a") as f:
-              for k, v in d.items():
-                  if k.upper() == "GITHUB_TOKEN":
-                      continue
-                  f.write(f"{k}<<__DOTCLAUDE_EOF__\n{v}\n__DOTCLAUDE_EOF__\n")
-          n = sum(1 for k in d if k.upper() != "GITHUB_TOKEN")
-          print(f"Loaded {n} secret(s).")'
+              for k in want:
+                  f.write(f"{k}<<__DOTCLAUDE_EOF__\n{d[k]}\n__DOTCLAUDE_EOF__\n")
+          print("Loaded", len(want), "secret(s):", " ".join(want) or "none")'
       - name: Read .ci/config (parsed safely, never sourced)
         id: cfg
         run: |

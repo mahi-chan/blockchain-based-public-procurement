@@ -278,14 +278,29 @@ func (s *Session) Evaluate(fn string, args ...string) ([]byte, error) {
 // Submit endorses, orders and waits for the commit of a transaction. The
 // gateway chooses endorsers from the chaincode's endorsement policy.
 func (s *Session) Submit(fn string, args ...string) ([]byte, error) {
-	return s.submit(nil, fn, args, 1)
+	return s.submit(context.Background(), nil, fn, args, 1)
 }
 
 // SubmitIdempotent is Submit for calls that are safe to repeat (RevealBid,
 // RegisterOpeningKey, ...): on MVCC_READ_CONFLICT or PHANTOM_READ_CONFLICT the
 // transaction is endorsed again, up to maxAttempts times with jittered backoff.
 func (s *Session) SubmitIdempotent(fn string, args ...string) ([]byte, error) {
-	return s.submit(nil, fn, args, maxAttempts)
+	return s.submit(context.Background(), nil, fn, args, maxAttempts)
+}
+
+// SubmitContext is Submit bounded by ctx as well as by the configured timeouts: cancelling ctx
+// abandons the wait (the transaction may still commit; the caller must re-read the ledger).
+func (s *Session) SubmitContext(ctx context.Context, fn string, args ...string) ([]byte, error) {
+	return s.submit(ctx, nil, fn, args, 1)
+}
+
+// SubmitWithOrgsContext is SubmitWithOrgs bounded by ctx.
+func (s *Session) SubmitWithOrgsContext(ctx context.Context, orgs []string, fn string, args ...string) ([]byte, error) {
+	msps, err := resolveMSPs(orgs)
+	if err != nil {
+		return nil, err
+	}
+	return s.submit(ctx, msps, fn, args, 1)
 }
 
 // SubmitWithOrgs forces the endorsing organisations (keys such as "lged" or MSP
@@ -295,7 +310,7 @@ func (s *Session) SubmitWithOrgs(orgs []string, fn string, args ...string) ([]by
 	if err != nil {
 		return nil, err
 	}
-	return s.submit(msps, fn, args, 1)
+	return s.submit(context.Background(), msps, fn, args, 1)
 }
 
 const maxAttempts = 3
@@ -311,17 +326,21 @@ func readConflict(err error) bool {
 	return errors.As(err, &cf) && (cf.Code == peer.TxValidationCode_MVCC_READ_CONFLICT || cf.Code == peer.TxValidationCode_PHANTOM_READ_CONFLICT)
 }
 
-func (s *Session) submit(msps []string, fn string, args []string, attempts int) ([]byte, error) {
+func (s *Session) submit(parent context.Context, msps []string, fn string, args []string, attempts int) ([]byte, error) {
 	for n := 1; ; n++ {
-		res, err := s.submitOnce(msps, fn, args)
+		res, err := s.submitOnce(parent, msps, fn, args)
 		if err == nil || n >= attempts || !readConflict(err) {
 			return res, err
 		}
-		time.Sleep(backoff(n))
+		select {
+		case <-parent.Done():
+			return nil, parent.Err()
+		case <-time.After(backoff(n)):
+		}
 	}
 }
 
-func (s *Session) submitOnce(msps []string, fn string, args []string) ([]byte, error) {
+func (s *Session) submitOnce(parent context.Context, msps []string, fn string, args []string) ([]byte, error) {
 	opts := []client.ProposalOption{client.WithArguments(args...)}
 	if len(msps) > 0 {
 		opts = append(opts, client.WithEndorsingOrganizations(msps...))
@@ -330,19 +349,19 @@ func (s *Session) submitOnce(msps []string, fn string, args []string) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	endorseCtx, cancel := context.WithTimeout(context.Background(), s.cfg.EndorseTimeout)
+	endorseCtx, cancel := context.WithTimeout(parent, s.cfg.EndorseTimeout)
 	defer cancel()
 	tx, err := proposal.EndorseWithContext(endorseCtx)
 	if err != nil {
 		return nil, err
 	}
-	submitCtx, cancel2 := context.WithTimeout(context.Background(), s.cfg.SubmitTimeout)
+	submitCtx, cancel2 := context.WithTimeout(parent, s.cfg.SubmitTimeout)
 	defer cancel2()
 	commit, err := tx.SubmitWithContext(submitCtx)
 	if err != nil {
 		return nil, err
 	}
-	statusCtx, cancel3 := context.WithTimeout(context.Background(), s.cfg.CommitTimeout)
+	statusCtx, cancel3 := context.WithTimeout(parent, s.cfg.CommitTimeout)
 	defer cancel3()
 	st, err := commit.StatusWithContext(statusCtx)
 	if err != nil {
