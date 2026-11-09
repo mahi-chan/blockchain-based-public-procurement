@@ -319,7 +319,7 @@ if os.path.exists(nsh):
     check("docker compose config -q compose/compose-cc.yaml", r.returncode == 0, r.stderr)
     check("deploy-cc.sh: package label carries mode + image ID, one package/TLS CA per org, demo-over-real refused",
           'CC_LABEL="${CC_NAME}_${CC_VERSION}_${MODE}_${IMG_ID:0:12}"' in dsh and "ccaas-tls" in dsh and "gen_org_tls" in dsh
-          and "refusing to deploy a DEMO image" in dsh and "_real_" in dsh)
+          and "refusing to deploy a ${MODE^^} image" in dsh and '"$MODE" != real' in dsh and "_real_" in dsh)
     check("deploy-cc.sh: committed() tells 'not committed' from a failed query",
           "NOT 'not committed'" in dsh and "namespace $CC_NAME is not defined" in dsh and "|| true" not in re.search(r"committed\(\) \{.*?^\}", dsh, re.S | re.M).group(0))
     check("smoke.sh: no fixed sleeps (bounded polling only)", not re.search(r"^\s*sleep ([2-9]|[0-9]{2,})\s*$", ssh, re.M) and "wait_sync" in ssh and "cert_expiry_check" in ssh)
