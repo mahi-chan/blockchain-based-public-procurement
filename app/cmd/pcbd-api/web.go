@@ -88,3 +88,8 @@ func (p *portal) render(w http.ResponseWriter, r *http.Request, code int, name s
 	w.WriteHeader(code)
 	_, _ = buf.WriteTo(w)
 }
+
+// fail renders a GOV.UK-style problem page; msg is plain text (the template escapes it).
+func (p *portal) fail(w http.ResponseWriter, r *http.Request, u *user, code int, title, msg string) {
+	p.render(w, r, code, "error", page{Title: title, User: u, Data: msg})
+}

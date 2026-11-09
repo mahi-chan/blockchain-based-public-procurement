@@ -59,13 +59,10 @@ func (p *portal) register(m *http.ServeMux) {
 	m.HandleFunc("GET /login", p.loginPage)
 	m.HandleFunc("POST /login", p.loginSubmit)
 	m.HandleFunc("POST /logout", p.auth(p.logout))
-	m.HandleFunc("GET /inbox", p.auth(p.inbox))
+	m.HandleFunc("GET /inbox", p.auth(p.inboxPage))
+	m.HandleFunc("GET /tenders/{id}", p.auth(p.tenderPage))
+	m.HandleFunc("GET /tenders/{id}/audit", p.auditPage)
 	m.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS())))
-}
-
-// inbox is a placeholder until the task inbox exists.
-func (p *portal) inbox(w http.ResponseWriter, r *http.Request, u *user) {
-	p.render(w, r, http.StatusOK, "inbox", page{Title: "Your tasks", User: u})
 }
 
 // localPath returns next only if it is a same-site absolute path (no scheme, host, backslash or control character).
@@ -85,21 +82,8 @@ func localPath(next string) string {
 func (p *portal) auth(h func(http.ResponseWriter, *http.Request, *user)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-		c, err := r.Cookie(sessionCookie)
-		var s *webSession
-		var ok bool
-		if err == nil {
-			s, ok = p.sess.get(c.Value)
-		}
-		e, known := rosterEntry{}, false
-		if ok {
-			e, known = rosterByUser(s.Username)
-			if known && (s.Stamp == "" || s.Stamp != p.accts.stamp(s.Username)) { // password reset since login
-				p.sess.destroy(c.Value)
-				known = false
-			}
-		}
-		if !ok || !known {
+		u, ok := p.userOf(r)
+		if !ok {
 			to := "/login"
 			if r.Method == http.MethodGet && r.URL.Path != "/login" {
 				to += "?next=" + url.QueryEscape(r.URL.RequestURI())
@@ -107,8 +91,35 @@ func (p *portal) auth(h func(http.ResponseWriter, *http.Request, *user)) http.Ha
 			http.Redirect(w, r, to, http.StatusSeeOther)
 			return
 		}
-		h(w, r, &user{entry: e, sessID: c.Value, sess: s})
+		h(w, r, u)
 	}
+}
+
+// userOf resolves the session cookie to a signed-in user; an unknown account or a password reset since login ends the session.
+func (p *portal) userOf(r *http.Request) (*user, bool) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return nil, false
+	}
+	s, ok := p.sess.get(c.Value)
+	if !ok {
+		return nil, false
+	}
+	e, known := rosterByUser(s.Username)
+	if known && (s.Stamp == "" || s.Stamp != p.accts.stamp(s.Username)) {
+		p.sess.destroy(c.Value)
+		known = false
+	}
+	if !known {
+		return nil, false
+	}
+	return &user{entry: e, sessID: c.Value, sess: s}, true
+}
+
+// optUser is the signed-in user on a public page, or nil.
+func (p *portal) optUser(r *http.Request) *user {
+	u, _ := p.userOf(r)
+	return u
 }
 
 // checkCSRF accepts a POST only with the session's token in form field "csrf" and a same-origin Origin/Referer.

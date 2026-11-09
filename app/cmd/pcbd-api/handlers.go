@@ -38,7 +38,16 @@ type entry struct {
 	dirty bool
 	row   tenderRow
 	flags []json.RawMessage
+	audit []auditEvent
 }
+
+// auditEvent is one chaincode event of a tender with the transaction that emitted it.
+type auditEvent struct {
+	Name, TxID string
+	Block      uint64
+}
+
+const maxAudit = 500
 
 func (a *api) routes() http.Handler {
 	m := http.NewServeMux()
@@ -380,7 +389,7 @@ func checkListen(addr string, public bool) error {
 }
 
 // track feeds chaincode events into the tender index and marks the tender's cached view stale.
-func (a *api) track(name string, payload []byte) {
+func (a *api) track(name string, payload []byte, txID string, block uint64) {
 	var p struct {
 		TenderID string `json:"tenderID"`
 	}
@@ -389,9 +398,21 @@ func (a *api) track(name string, payload []byte) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if e, known := a.idx[p.TenderID]; known {
-		e.event, e.dirty = name, true
-	} else if name == "TenderPublished" {
-		a.idx[p.TenderID] = &entry{event: name, dirty: true}
+	e, known := a.idx[p.TenderID]
+	if !known {
+		if name != "TenderPublished" {
+			return
+		}
+		e = &entry{}
+		a.idx[p.TenderID] = e
+	}
+	e.event, e.dirty = name, true
+	for _, x := range e.audit { // events are replayed from block 0 after every reconnect
+		if x.TxID == txID && x.Name == name {
+			return
+		}
+	}
+	if len(e.audit) < maxAudit {
+		e.audit = append(e.audit, auditEvent{name, txID, block})
 	}
 }

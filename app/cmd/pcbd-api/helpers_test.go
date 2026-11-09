@@ -15,6 +15,7 @@ import (
 
 	"pcbd/internal/fabric"
 	"pcbd/internal/ipfs"
+	"pcbd/internal/sealed"
 )
 
 type call struct {
@@ -210,3 +211,7 @@ func cookieNamed(rec *httptest.ResponseRecorder, name string) *http.Cookie {
 }
 
 func chmod(p string, m os.FileMode) error { return os.Chmod(p, m) }
+
+func saveTestSecret(dir, tender, bidder string, price int64) error {
+	return sealed.SaveSecret(dir, sealed.Secret{TenderID: tender, BidderID: bidder, Price: price, Salt: strings.Repeat("a", 64)}, false)
+}

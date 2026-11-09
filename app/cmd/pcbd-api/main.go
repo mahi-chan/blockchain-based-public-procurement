@@ -122,7 +122,7 @@ func (a *api) follow(ctx context.Context, s *fabric.Session) {
 			log.Println("events:", fabric.ErrorMessage(err))
 		} else {
 			for ev := range ch {
-				a.track(ev.EventName, ev.Payload)
+				a.track(ev.EventName, ev.Payload, ev.TransactionID, ev.BlockNumber)
 				next = ev.BlockNumber // re-reading this block on reconnect is harmless: track is idempotent
 			}
 		}

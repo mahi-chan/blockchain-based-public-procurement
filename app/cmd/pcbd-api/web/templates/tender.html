@@ -1,0 +1,23 @@
+{{define "tender"}}{{template "head" .}}
+{{with .Data}}
+<dl>
+<dt>Status</dt><dd>{{.T.Status}}</dd>
+<dt>Method</dt><dd>{{.T.Method}}</dd>
+<dt>Procuring entity</dt><dd>{{.T.PEMSP}}</dd>
+<dt>Bidding closes</dt><dd>{{when .T.ClosingAt}} ({{countdown .T.ClosingAt}})</dd>
+<dt>Opening</dt><dd>{{when .T.OpeningAt}}</dd>
+{{if .T.WinnerBidderID}}<dt>Winner</dt><dd>{{.T.WinnerBidderID}} at {{.T.WinningPrice}} BDT</dd>{{end}}
+{{if .HasMyPrice}}<dt>Your sealed price (held by the demonstration server)</dt><dd>{{.MyPrice}} BDT</dd>{{end}}
+</dl>
+{{if .Tasks}}<h2>What you can do here</h2><ul>{{range .Tasks}}<li><a href="{{.Href}}">{{.Action}}</a></li>{{end}}</ul>{{end}}
+<h2>Bids</h2>
+{{if .Bids}}<table><thead><tr><th scope="col">Bidder</th><th scope="col">Status</th><th scope="col">Commitment</th><th scope="col">Price (BDT)</th></tr></thead><tbody>
+{{range .Bids}}<tr><td>{{.BidderID}}</td><td>{{.Status}}</td><td class="mono">{{.Commitment}}</td><td>{{if .HasPrice}}{{.Price}}{{end}}</td></tr>
+{{end}}</tbody></table>{{else}}<p>No bids are visible to your account.</p>{{end}}
+<h2>Complaints</h2>
+{{if .Complaints}}<ul>{{range .Complaints}}<li>{{.ComplaintID}} by {{.BidderID}}: {{.Status}}</li>{{end}}</ul>{{else}}<p>No complaints.</p>{{end}}
+<h2>Transparency flags</h2>
+{{if .Flags}}<ul>{{range .Flags}}<li>{{.Code}} {{.Subject}} {{.Detail}}</li>{{end}}</ul>{{else}}<p>No flags.</p>{{end}}
+<p><a href="/tenders/{{.T.TenderID}}/audit">Audit trail: transaction IDs</a></p>
+{{end}}
+{{template "foot" .}}{{end}}
