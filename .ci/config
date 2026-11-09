@@ -6,3 +6,5 @@ EXTRA_BUILD_TAGS=demotime
 INTEGRATION_TIMEOUT_MIN=45
 # Go native fuzzing in stage 2: every FuzzX target runs this long (14 targets = about 5 min on a runner).
 FUZZ_TIME=20s
+# Repository secrets exported to stage 5 (space-separated names). The e2e needs none.
+INTEGRATION_SECRETS=

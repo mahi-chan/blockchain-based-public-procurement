@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProcureChain-BD public portal</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header><h1>ProcureChain-BD public portal</h1><p>Public procurement transparency: tenders, statuses and audit flags read from the ledger.</p></header>
+<main>
+<section><h2>Tenders</h2>
+<table id="tenders"><thead><tr><th>Tender</th><th>Title</th><th>Status</th><th>Procuring entity</th><th>Flags</th></tr></thead><tbody></tbody></table>
+<p id="msg" role="status"></p></section>
+<section id="detail" hidden><h2 id="dtitle"></h2>
+<dl id="dmeta"></dl>
+<h3>Bids</h3><div id="bids"></div>
+<h3>Flags</h3><ul id="flags"></ul></section>
+<section><h2>Verify my bid</h2>
+<form id="vform"><label>Tender <input id="vt" required></label>
+<label>Commitment <input id="vc" required size="70"></label>
+<button type="submit">Verify</button></form>
+<p id="vres" role="status"></p></section>
+</main>
+<footer>Bids stay confidential until the tender is opened: the chaincode withholds bidder identities and prices from the public, and this portal only shows commitments until then. Query functions are open to every channel member.</footer>
+</body>
+</html>

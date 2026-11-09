@@ -112,22 +112,21 @@ if m and os.path.exists(users_path):
 else:
     check("users.csv matches docs/IMPLEMENTATION_PLAN.md", False, "missing users.csv or plan block")
 
-# ---- crypto-config.yaml ----------------------------------------------------
-try:
-    cc = load("crypto-config.yaml")
-    oo, po = cc["OrdererOrgs"], cc["PeerOrgs"]
-    check("crypto-config: 7 orderer orgs", [o["Domain"] for o in oo] == [f"ord-{k}.pcbd.bd" for k in ORD])
-    check("crypto-config: 8 peer orgs", [o["Domain"] for o in po] == [f"{k}.pcbd.bd" for k in ORGS])
-    check("crypto-config: EnableNodeOUs everywhere", all(o.get("EnableNodeOUs") for o in oo + po))
-    counts = {o["Domain"].split(".")[0]: o["Template"]["Count"] for o in po}
-    check("crypto-config: peer counts 1 (6 orgs) / 0 (bb, finance)",
-          counts == {k: (0 if k in ("bb", "finance") else 1) for k in ORGS}, str(counts))
-    check("crypto-config: Users.Count 0", all(o["Users"]["Count"] == 0 for o in po))
-    sans = all({"localhost", "127.0.0.1"} <= set(o["Template"].get("SANS", [])) for o in po if o["Template"]["Count"])
-    sans = sans and all({"localhost", "127.0.0.1"} <= set(s.get("SANS", [])) for o in oo for s in o["Specs"])
-    check("crypto-config: SANS localhost,127.0.0.1", sans)
-except Exception as e:  # noqa: BLE001
-    check("crypto-config.yaml parses", False, repr(e))
+raw_ct = open(os.path.join(NET, "configtx.yaml")).read()
+# ---- per-org bootstrap (replaces cryptogen) -------------------------------
+bs = open(os.path.join(NET, "scripts", "org-bootstrap.sh")).read()
+check("crypto.sh/network.sh no longer call cryptogen",
+      not any(re.search(r"cryptogen\b", re.sub(r"#.*", "", open(os.path.join(NET, f)).read())) for f in ("scripts/crypto.sh", "network.sh")))
+check("crypto-config.yaml removed", not os.path.exists(os.path.join(NET, "crypto-config.yaml")))
+check("crypto.sh runs org-bootstrap.sh per org", "org-bootstrap.sh" in open(os.path.join(NET, "scripts", "crypto.sh")).read())
+check("org-bootstrap.sh: P-256, SHA-256, NodeOUs, private-key self-check, openssl verify",
+      all(x in bs for x in ("ec_paramgen_curve:P-256", "-sha256", "OrganizationalUnitIdentifier: orderer", "PRIVATE KEY", "openssl verify")))
+check(".gitignore has network/exchange/", "network/exchange/" in gi)
+check("configtx.yaml reads public material from exchange/ only", "organizations/" not in raw_ct.replace("exchange/", ""))
+exd = os.path.join(NET, "exchange")
+leak = [os.path.join(r, f) for r, _, fs in os.walk(exd) for f in fs
+        if f.endswith(".key") or f == "priv_sk" or "PRIVATE KEY" in open(os.path.join(r, f), errors="ignore").read()]
+check("exchange/ has no private keys", not leak, str(leak))
 
 # ---- configtx.yaml ---------------------------------------------------------
 try:
@@ -454,11 +453,22 @@ check("demo.sh uses the Phase 5 commands (keygen, tender doc, bid seal/submit, o
       all(x in dtxt for x in ["opening keygen", "tender doc", "bid seal", "bid submit", "opening partial", "opening reveal"]))
 check("demo.sh runs the dealer as a neutral org, not the PE", re.search(r"pc (bppa/registrar1|cag/auditor1) opening keygen", dtxt) is not None
       and "lged/pe1 opening keygen" not in dtxt)
-check("demo.sh uses threshold 4 and --doc-cid", "--threshold 4" in dtxt and "--doc-cid" in dtxt)
+check("demo.sh sets up the opening key (3-of-5 per D1: any --threshold given must be 3) and uses --doc-cid",
+      "opening keygen" in dtxt and "--doc-cid" in dtxt
+      and all(v == "3" for v in re.findall(r"--threshold[ =](\S+)", dtxt)))
 check("demo.sh registers the opening key and has the negative steps",
       "opening register --tender DEMO-A" in dtxt and "no opening key is registered" in dtxt
       and "differs from the opening key registered on chain" in dtxt)
 check("demo.sh keeps set -euo pipefail", "set -euo pipefail" in dtxt)
+check(".gitignore covers .pcbd-oracle/ (oracle key, TLS certificate, attestation log)", ".pcbd-oracle/" in gi)
+check("demo.sh runs the oracle simulators on loopback and uses them for R4, R14 and R16",
+      "pcbd-oracle" in dtxt and "127.0.0.1:8091" in dtxt and "127.0.0.1:8092" in dtxt and "/guarantees" in dtxt
+      and "/performance-securities" in dtxt and "--perf-endorsers" in dtxt
+      and "inv bb/bank1" not in dtxt and "inv finance/ibas1" not in dtxt)
+check("demo.sh secures the oracles with mutual TLS and audits the attestations",
+      "--client-ca" in dtxt and "--allow-client" in dtxt and "--cert " in dtxt and "verify-attestation --kind guarantee" in dtxt
+      and "verify-attestation --kind performance" in dtxt and "verify-attestation --kind payment" in dtxt and "tampered" in dtxt)
+check("demo.sh runs the conflict-of-interest check", " coi --tender DEMO-A" in dtxt and "CONFLICT lged/tec1 spouse-owner B003" in dtxt)
 
 print(f"\n{passed} passed, {len(failures)} failed")
 sys.exit(1 if failures else 0)

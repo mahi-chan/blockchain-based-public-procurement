@@ -24,6 +24,9 @@ func offline(cmd string, args []string) bool {
 	return (cmd == "opening" && args[0] == "keygen") || (cmd == "tender" && args[0] == "doc")
 }
 
+// defaultHolders is the opening committee: one PE share plus BPPA, CAG, ACC and BCC (3-of-5).
+const defaultHolders = "lged/toc1,bppa/toc-bppa,cag/toc-cag,acc/toc-acc,bcc/toc-bcc"
+
 func holderFile(h string) string { return strings.Replace(h, "/", "-", 1) + ".share.json" }
 
 func checkHolders(holders []string) error {
@@ -114,8 +117,8 @@ func (c *cli) openingKeygen(args []string) error {
 	var force bool
 	if err := c.subFlags("opening keygen", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&tender, "tender", "", "")
-		fs.StringVar(&holderList, "holders", "", "")
-		fs.IntVar(&threshold, "threshold", 4, "")
+		fs.StringVar(&holderList, "holders", defaultHolders, "")
+		fs.IntVar(&threshold, "threshold", 3, "")
 		fs.StringVar(&out, "out", "", "")
 		fs.BoolVar(&force, "force", false, "")
 	}); err != nil {
@@ -294,12 +297,11 @@ func readPublicKey(path string) (opening.PublicKey, error) {
 }
 
 func (c *cli) bidSeal(args []string) error {
-	var tender, pubFile, docCID string
-	var price int64
+	var tender, pubFile, docCID, priceFile string
 	var force bool
 	if err := c.subFlags("bid seal", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&tender, "tender", "", "")
-		fs.Int64Var(&price, "price", 0, "")
+		fs.StringVar(&priceFile, "price-file", "", "")
 		fs.StringVar(&pubFile, "pub", "", "")
 		fs.StringVar(&docCID, "doc-cid", "", "")
 		fs.BoolVar(&force, "force", false, "")
@@ -309,7 +311,8 @@ func (c *cli) bidSeal(args []string) error {
 	if tender == "" || docCID == "" {
 		return usageError("bid seal: --tender and --doc-cid (the CID of the published tender document) are required; --pub is optional and must equal the key in that document")
 	}
-	if err := checkAmount("--price", price); err != nil {
+	price, err := c.readAmount("--price-file", priceFile)
+	if err != nil {
 		return err
 	}
 	bidder, err := c.d.attribute(c.network, c.as, "bidderId")
@@ -566,13 +569,19 @@ func (c *cli) openingReveal(args []string) error {
 	if err != nil {
 		return fmt.Errorf("package point K is not hex: %w", err)
 	}
-	s, err := opening.Combine(pub, k, parts)
+	s, bad, err := opening.CombineVerified(pub, k, parts, func(s []byte) bool {
+		_, err := sealed.DecryptWithS(pkg, s)
+		return err == nil
+	})
 	if err != nil {
-		return err
+		return fmt.Errorf("%w (a partial may be wrong or from another package)", err)
 	}
 	plain, err := sealed.DecryptWithS(pkg, s)
 	if err != nil {
-		return fmt.Errorf("%w (a partial may be wrong or from another package)", err)
+		return err
+	}
+	if len(bad) > 0 {
+		fmt.Fprintf(c.err, "warning: excluded wrong partial(s) from: %s\n", strings.Join(bad, ", "))
 	}
 	if got := sealed.BidCommitment(plain.TenderID, plain.BidderID, plain.Price, plain.Salt); got != b.Commitment {
 		return fmt.Errorf("the decrypted bid of %s does not match its on-chain commitment; not revealing", bidder)
@@ -581,7 +590,7 @@ func (c *cli) openingReveal(args []string) error {
 		fmt.Fprintf(c.out, "decrypted price=%d\n", plain.Price)
 		return nil
 	}
-	res, err := l.Submit("RevealBid", tender, bidder, fmt.Sprint(plain.Price), plain.Salt)
+	res, err := l.SubmitIdempotent("RevealBid", tender, bidder, fmt.Sprint(plain.Price), plain.Salt)
 	if err != nil {
 		return err
 	}

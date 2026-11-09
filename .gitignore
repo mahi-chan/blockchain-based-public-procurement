@@ -13,6 +13,7 @@ opening-shares/
 
 # network (generated; never commit)
 network/organizations/
+network/exchange/
 network/channel-artifacts/
 network/.env.local
 
@@ -24,6 +25,13 @@ network/.env.local
 !.env.ci.example
 .claude/scope
 .claude/settings.local.json
+
+# Phase 6 oracle simulators: signing key, per-run TLS certificate, attestation log
+.pcbd-oracle/
+
+# go build outputs inside cmd/ (the only build output is app/bin/)
+app/cmd/pcbd/pcbd
+app/cmd/pcbd-oracle/pcbd-oracle
 
 # CI artifacts (logs collected on failure)
 .ci/artifacts/

@@ -203,3 +203,23 @@ func TestLoadIdentityFilesMissing(t *testing.T) {
 		t.Fatalf("expected a hint about enrollment, got %v", err)
 	}
 }
+
+func TestFirstFileRefusesAmbiguousDirectory(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"b_sk", "a_sk"} {
+		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := firstFile(dir)
+	if err == nil || !strings.Contains(err.Error(), "a_sk, b_sk") {
+		t.Fatalf("err = %v, want both files named", err)
+	}
+	one := t.TempDir()
+	if err := os.WriteFile(filepath.Join(one, "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := firstFile(one); err != nil || filepath.Base(got) != "x" {
+		t.Fatalf("got %q %v", got, err)
+	}
+}

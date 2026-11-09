@@ -322,6 +322,33 @@ func TestDuplicateCommitmentRejected(t *testing.T) {
 	e.ok(e.cc.SubmitBid(e.bidder(t0+day, "B1"), "T1", c, "cid-B1b"))
 }
 
+// SubmitBid must not range-scan the tender's bids: on a real peer any bid committed meanwhile turns the scan
+// into a PHANTOM_READ_CONFLICT, so concurrent bidders on one tender would fail (Phase 9 bench: most of them did).
+func TestSubmitBidReadsNoRange(t *testing.T) {
+	e := newEnv(t)
+	e.register("B1", "B2")
+	e.publish("T1", 1)
+	e.bid("T1", "B1", 900000)
+	e.stub.ranges = nil
+	e.bid("T1", "B2", 800000)
+	if len(e.stub.ranges) != 0 {
+		t.Fatalf("SubmitBid ran range queries over %v", e.stub.ranges)
+	}
+}
+
+// The commitment index follows replacement and withdrawal: a freed commitment can be used again by another bidder,
+// a withdrawn bid's commitment cannot (as before: withdrawn bids still count).
+func TestCommitmentIndexFollowsReplacement(t *testing.T) {
+	e := newEnv(t)
+	e.register("B1", "B2")
+	e.publish("T1", 1)
+	e.bid("T1", "B1", 900000)
+	old := BidCommitment("T1", "B1", 900000, e.salts["T1B1"])
+	e.ok(e.cc.SubmitBid(e.bidder(t0+day, "B1"), "T1", hx("new-b1"), "cid-B1b"))
+	e.ok(e.cc.SubmitBid(e.bidder(t0+day, "B2"), "T1", old, "cid-B2")) // B1 no longer uses it
+	e.fail(e.cc.SubmitBid(e.bidder(t0+day, "B1"), "T1", old, "cid-B1c"), "already used")
+}
+
 func TestLateAmendmentFlagKeepsEachVersion(t *testing.T) {
 	e := newEnv(t)
 	e.publish("T1", 1)

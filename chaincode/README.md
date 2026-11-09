@@ -73,7 +73,7 @@ ORACLE_BANK, TOC_MEMBER, TEC_CHAIR, HOPE, REVIEW_PANEL, ENGINEER, MONITOR, ORACL
 | R1 | `PublishTender(tenderID, title, method, docHash, estimateCommitment, bidSecurityAmount, minBidders, closingAt, openingAt)` | PE_OFFICIAL (PEMSP = caller MSP) | caller MSP must be an active allow-list entry (R0b); method OTM/LTM/RFQ; `closingAt` and `openingAt` in `(now, now+10y]`; `closingAt-now >= MinTenderPeriod[method]`; `openingAt >= closingAt`; hashes 64-hex; rejects an oversight-body MSP as PE; sets the TENDER key policy (PEMSP AND BPPAMSP AND CAGMSP) and creates the AWARD key with its policy; status PUBLISHED, Version 1 |
 | R1b | `RegisterOpeningKey(tenderID, pubKeySHA256)`, query `GetOpeningKey(tenderID)` | REGISTRAR (BPPAMSP), the dealer organisation | tender PUBLISHED; 64-hex; write-once (error if registered); stores `OPENINGKEY(tenderID)` {sha256, registeredBy, registeredAt}; key policy BPPAMSP AND CAGMSP; event OpeningKeyRegistered. `SubmitBid` is rejected until a key is registered. The registration has no recovery path: a wrong hash sent by a raw invoke cannot be replaced and makes the tender unbiddable (`pcbd opening register` computes the hash from the file, so only raw invokes are exposed). `AmendTender` never touches it: the registered hash is the trust anchor for the opening key (the PE-written tender document is not) |
 | R2 | `AmendTender(tenderID, newDocHash, newClosingAt, reasonHash)` | PE_OFFICIAL (PEMSP) | PUBLISHED; `now < ClosingAt`; `newClosingAt >= ClosingAt` and within `now+10y` (also the shifted OpeningAt); if `ClosingAt-now < 7d` then `newClosingAt >= now+7d` and flag LATE_AMENDMENT (subject `tenderID@v<version>`, one flag per amendment); OpeningAt shifts by the same delta; Version++; bids whose guarantee `validUntil < newClosingAt+120d` lose SecurityVerified |
-| R3 | `SubmitBid(tenderID, commitment, packageCID)` | BIDDER | registered, certificate matches the registered fingerprint, not debarred (`DEBARRED` and `until > now` rejects); PUBLISHED; `now < ClosingAt`; the commitment must not already be used by another bidder's bid; creates or replaces own bid, keeping SecurityVerified |
+| R3 | `SubmitBid(tenderID, commitment, packageCID)` | BIDDER | registered, certificate matches the registered fingerprint, not debarred (`DEBARRED` and `until > now` rejects); PUBLISHED; `now < ClosingAt`; the commitment must not already be used by another bidder's bid (point read of `BIDCOMMIT(tenderID,commitment)`, no range scan, so concurrent bidders on one tender do not hit PHANTOM_READ_CONFLICT); creates or replaces own bid, keeping SecurityVerified |
 | R4 | `RecordBidSecurity(tenderID, bidderID, guaranteeRef, amount, validUntil)` | ORACLE_BANK (BankOracleMSP) | bid COMMITTED; `now < OpeningAt`; `amount` in `(0, MaxAmount]` and `>= BidSecurityAmount`; `validUntil` in `(now, now+10y]` and `>= ClosingAt+120d` |
 | R5 | `WithdrawBid(tenderID)` | the bidder | bid COMMITTED; PUBLISHED and `now < ClosingAt` |
 | R6 | `CloseTender(tenderID)` | anyone | PUBLISHED; `now >= ClosingAt+SkewGrace`; stores SEAL; 0 bids: FAILED + NO_BIDS; 1 bid: SINGLE_BID; `< MinBidders`: BELOW_MIN_BIDDERS (tender still CLOSED) |
@@ -177,7 +177,7 @@ key-level policy (new keys, BID, BIDDER, FLAG, SEAL, MILESTONE) fall under the c
 | `PublishTender` | TENDER, AWARD (both new) | BPPA, BCC |
 | `RegisterOpeningKey` | OPENINGKEY (new) | BPPA, BCC (any later write needs BPPA, CAG) |
 | `AmendTender` | TENDER, BID (security reset), FLAG | PE, BPPA, CAG, BCC |
-| `SubmitBid`, `RecordBidSecurity`, `WithdrawBid`, `RevealBid` | BID (RevealBid also FLAG) | BPPA, BCC |
+| `SubmitBid`, `RecordBidSecurity`, `WithdrawBid`, `RevealBid` | BID (SubmitBid also BIDCOMMIT, RevealBid also FLAG) | BPPA, BCC |
 | `CloseTender` | TENDER, SEAL, FLAG | PE, BPPA, CAG, BCC |
 | `ApproveOpening` | TENDER | PE, BPPA, CAG |
 | `ExpireTender`, `FlagComplaintOverdue` | EXPIRY (new), FLAG | BPPA, BCC |
@@ -193,7 +193,8 @@ PE means the peers of the tender's own `PEMSP`.
 
 Composite keys with JSON values (each has a `docType` field): `TENDER(tenderID)`, `AWARD(tenderID)`, `BIDDER(bidderID)`,
 `BID(tenderID,bidderID)`, `OPENINGKEY(tenderID)`, `SEAL(tenderID)`, `COMPLAINT(tenderID,complaintID)`,
-`FLAG(tenderID,code,subject)`, `MILESTONE(tenderID,n)` (n zero-padded to 10 digits), `PROCURINGENTITY(mspID)`, `EXPIRY(tenderID)`.
+`FLAG(tenderID,code,subject)`, `MILESTONE(tenderID,n)` (n zero-padded to 10 digits), `PROCURINGENTITY(mspID)`, `EXPIRY(tenderID)`,
+`BIDCOMMIT(tenderID,commitment)` (owner bidderID; written by SubmitBid, the previous commitment of a replaced bid is deleted).
 Every stored record carries `"schemaVersion":1`; reading a record with a higher version fails (a record without the field reads as 1).
 Tender-level flags use the tenderID as `subject`.
 

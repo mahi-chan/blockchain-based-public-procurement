@@ -35,6 +35,7 @@ Phases 1–6 built; main runs live in CI on every push: full network up (7 Smart
 - Phase 9 perf bench (branch impl/phase-9-perf, PR open): app/cmd/pcbd-bench + perf/ (live 7-orderer runs; summary.md). Finding: SubmitBid on one shared tender gets PHANTOM_READ_CONFLICT under concurrency (range scan of bids); decide whether to retry client-side or accept.
 
 ## Next
+- PR impl/phase-7-portal: pcbd-api (Phase 7) built, live-checked; start: `cd app && go run ./cmd/pcbd-api --network ../network --as civil/public` (demo.sh not changed, other PRs touch it); needs QA browser check + review.
 - Merge order: #5 → #12 (merge main, review) → #14, #15, docs PR
 - Phases 7–8, 10 (dashboard, more e2e tests, remaining doc fixes below)
 - You: report submission (name / student ID / teacher name, check .docx ≤15 pages, zip chaincode/, send email)

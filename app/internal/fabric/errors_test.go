@@ -98,3 +98,19 @@ func TestErrorMessagePlainAndNil(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestErrorMessageHintPerValidationCode(t *testing.T) {
+	for code, want := range map[peer.TxValidationCode]string{
+		peer.TxValidationCode_MVCC_READ_CONFLICT:    "safe to retry",
+		peer.TxValidationCode_PHANTOM_READ_CONFLICT: "range",
+		peer.TxValidationCode_DUPLICATE_TXID:        "already committed",
+		peer.TxValidationCode_EXPIRED_CHAINCODE:     "chaincode version",
+	} {
+		if got := ErrorMessage(&CommitFailure{TxID: "t", Code: code}); !strings.Contains(got, want) {
+			t.Errorf("%s: %q lacks %q", code, got, want)
+		}
+	}
+	if got := ErrorMessage(&CommitFailure{TxID: "t", Code: peer.TxValidationCode_NIL_ENVELOPE}); strings.Contains(got, "(") {
+		t.Errorf("unexpected hint: %q", got)
+	}
+}

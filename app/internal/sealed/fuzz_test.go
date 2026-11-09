@@ -12,7 +12,7 @@ import (
 
 func fuzzKey(f *testing.F) (opening.PublicKey, []opening.Share) {
 	f.Helper()
-	pub, shares, err := opening.Generate("LGED-2026-0001", testHolders, 4)
+	pub, shares, err := opening.Generate("LGED-2026-0001", testHolders, 3)
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func FuzzEncryptRoundTrip(f *testing.F) {
 		}
 		k, _ := hex.DecodeString(p2.K)
 		var parts []opening.Partial
-		for _, i := range []int{0, 2, 3, 4} {
+		for _, i := range []int{0, 2, 4} {
 			p, err := opening.PartialDecrypt(shares[i], k)
 			if err != nil {
 				t.Fatal(err)
@@ -156,9 +156,9 @@ func FuzzEncryptRoundTrip(f *testing.F) {
 		if out != in {
 			t.Fatalf("round trip changed the plaintext: %+v vs %+v", out, in)
 		}
-		// three holders must not be enough
-		if _, err := opening.Combine(pub, k, parts[:3]); err == nil {
-			t.Fatal("3 partials combined with threshold 4")
+		// two holders must not be enough
+		if _, err := opening.Combine(pub, k, parts[:2]); err == nil {
+			t.Fatal("2 partials combined with threshold 3")
 		}
 	})
 }

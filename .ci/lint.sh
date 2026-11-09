@@ -2,8 +2,8 @@
 # Project-specific static checks (called by the CI template at the end of Init, ubuntu-latest, no Fabric
 # binaries preinstalled). Also runnable locally from anywhere: bash .ci/lint.sh
 #   1. network/tests/static_check.py (offline checks of the compose files, scripts and configs)
-#   2. network/configtx.yaml validated with the official Fabric 3.1.5 configtxgen: generate crypto material
-#      with the same release's cryptogen and build the ProcurementChannel genesis block.
+#   2. network/configtx.yaml validated with the official Fabric 3.1.5 configtxgen: bootstrap every org with
+#      scripts/org-bootstrap.sh (openssl) and build the ProcurementChannel genesis block.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -24,14 +24,16 @@ trap 'rm -rf "$WORK"' EXIT
 curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$WORK/$FABRIC_TGZ" "$FABRIC_URL"
 echo "$FABRIC_SHA256  $WORK/$FABRIC_TGZ" | sha256sum -c -
 mkdir "$WORK/fabric"
-tar -xzf "$WORK/$FABRIC_TGZ" -C "$WORK/fabric" bin/configtxgen bin/cryptogen
+tar -xzf "$WORK/$FABRIC_TGZ" -C "$WORK/fabric" bin/configtxgen
 
 # configtx.yaml resolves its MSP and TLS paths relative to its own directory: stage a copy next to the
 # generated material so the working tree stays untouched.
 CFG="$WORK/cfg"
 mkdir "$CFG"
 cp network/configtx.yaml "$CFG/"
-"$WORK/fabric/bin/cryptogen" generate --config=network/crypto-config.yaml --output="$CFG/organizations" >/dev/null
+for o in bppa bcc cag acc civil bb finance lged; do
+  ORG_DIR="$WORK/organizations" EXCHANGE_DIR="$CFG/exchange" bash network/scripts/org-bootstrap.sh "$o" >/dev/null
+done
 FABRIC_CFG_PATH="$CFG" "$WORK/fabric/bin/configtxgen" -profile ProcurementChannel \
   -outputBlock "$WORK/procurement.block" -channelID procurement
 [ -s "$WORK/procurement.block" ] || { echo "ERROR: genesis block is empty" >&2; exit 1; }

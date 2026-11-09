@@ -8,11 +8,11 @@ import (
 	"pcbd/internal/opening"
 )
 
-var testHolders = []string{"lged/toc1", "lged/toc2", "lged/toc3", "bppa/toc-bppa", "cag/toc-cag"}
+var testHolders = []string{"lged/toc1", "bppa/toc-bppa", "cag/toc-cag", "acc/toc-acc", "bcc/toc-bcc"}
 
 func testKey(t *testing.T) (opening.PublicKey, []opening.Share) {
 	t.Helper()
-	pub, shares, err := opening.Generate("LGED-2026-0001", testHolders, 4)
+	pub, shares, err := opening.Generate("LGED-2026-0001", testHolders, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,14 +88,14 @@ func TestEncryptIsRandomised(t *testing.T) {
 func TestOpeningNeedsThreeHolders(t *testing.T) {
 	pub, shares := testKey(t)
 	pkg, _ := Encrypt(pub, plain())
-	if _, err := openWith(t, pub, shares, pkg, 0, 1); err == nil || !strings.Contains(err.Error(), "need 4") {
+	if _, err := openWith(t, pub, shares, pkg, 0, 1); err == nil || !strings.Contains(err.Error(), "need 3") {
 		t.Fatalf("two partials: %v", err)
 	}
 	// A key-less guess: S from a different package does not open this one.
 	other, _ := Encrypt(pub, plain())
 	k, _ := hex.DecodeString(other.K)
 	var parts []opening.Partial
-	for _, i := range []int{0, 1, 2, 3} {
+	for _, i := range []int{0, 1, 2} {
 		p, _ := opening.PartialDecrypt(shares[i], k)
 		parts = append(parts, p)
 	}
@@ -119,7 +119,7 @@ func TestTamperedCiphertextFails(t *testing.T) {
 	pub, shares := testKey(t)
 	pkg, _ := Encrypt(pub, plain())
 	pkg.CT = flipHex(t, pkg.CT)
-	if _, err := openWith(t, pub, shares, pkg, 0, 1, 2, 3); err == nil || !strings.Contains(err.Error(), "package authentication failed") {
+	if _, err := openWith(t, pub, shares, pkg, 0, 1, 2); err == nil || !strings.Contains(err.Error(), "package authentication failed") {
 		t.Fatalf("want authentication failure, got %v", err)
 	}
 }
@@ -128,7 +128,7 @@ func TestTamperedNonceFails(t *testing.T) {
 	pub, shares := testKey(t)
 	pkg, _ := Encrypt(pub, plain())
 	pkg.Nonce = flipHex(t, pkg.Nonce)
-	if _, err := openWith(t, pub, shares, pkg, 0, 1, 2, 3); err == nil || !strings.Contains(err.Error(), "package authentication failed") {
+	if _, err := openWith(t, pub, shares, pkg, 0, 1, 2); err == nil || !strings.Contains(err.Error(), "package authentication failed") {
 		t.Fatalf("want authentication failure, got %v", err)
 	}
 }
@@ -137,7 +137,7 @@ func TestWrongBidderAADFails(t *testing.T) {
 	pub, shares := testKey(t)
 	pkg, _ := Encrypt(pub, plain())
 	pkg.BidderID = "B003" // a bid copied under another bidder's name
-	if _, err := openWith(t, pub, shares, pkg, 0, 1, 2, 3); err == nil || !strings.Contains(err.Error(), "package authentication failed") {
+	if _, err := openWith(t, pub, shares, pkg, 0, 1, 2); err == nil || !strings.Contains(err.Error(), "package authentication failed") {
 		t.Fatalf("want authentication failure, got %v", err)
 	}
 }
@@ -146,7 +146,7 @@ func TestWrongTenderIDFails(t *testing.T) {
 	pub, shares := testKey(t)
 	pkg, _ := Encrypt(pub, plain())
 	pkg.TenderID = "LGED-2026-0002" // package replayed into another tender
-	if _, err := openWith(t, pub, shares, pkg, 0, 1, 2, 3); err == nil || !strings.Contains(err.Error(), "package authentication failed") {
+	if _, err := openWith(t, pub, shares, pkg, 0, 1, 2); err == nil || !strings.Contains(err.Error(), "package authentication failed") {
 		t.Fatalf("want authentication failure, got %v", err)
 	}
 }
@@ -156,7 +156,7 @@ func TestSwappedKFails(t *testing.T) {
 	a, _ := Encrypt(pub, plain())
 	b, _ := Encrypt(pub, plain())
 	a.K = b.K
-	if _, err := openWith(t, pub, shares, a, 0, 1, 2, 3); err == nil || !strings.Contains(err.Error(), "package authentication failed") {
+	if _, err := openWith(t, pub, shares, a, 0, 1, 2); err == nil || !strings.Contains(err.Error(), "package authentication failed") {
 		t.Fatalf("want authentication failure, got %v", err)
 	}
 }
@@ -218,7 +218,7 @@ func TestPackageMarshalRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := openWith(t, pub, shares, back, 1, 2, 3, 4); err != nil || got != plain() {
+	if got, err := openWith(t, pub, shares, back, 1, 2, 3); err != nil || got != plain() {
 		t.Fatalf("round trip: %+v %v", got, err)
 	}
 	if _, err := ParsePackage([]byte("{")); err == nil {
@@ -252,7 +252,7 @@ func TestCiphertextLengthHidesPriceLength(t *testing.T) {
 	if len(a.CT) != len(b.CT) {
 		t.Fatalf("ciphertext length leaks the price length: %d vs %d", len(a.CT), len(b.CT))
 	}
-	got, err := openWith(t, pub, shares, b, 0, 1, 2, 3)
+	got, err := openWith(t, pub, shares, b, 0, 1, 2)
 	if err != nil || got != long {
 		t.Fatalf("padded package does not open: %+v %v", got, err)
 	}
