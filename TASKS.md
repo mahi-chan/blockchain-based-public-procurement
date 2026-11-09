@@ -36,16 +36,16 @@ live network with scripts/demo.sh, e2e tests, the BFT fault test and the load ch
 - Branch + PR per phase, code-reviewer + security-reviewer before merge; merging needs the user's OK
 
 ## In progress
-- PR #21 impl/phase-8-e2e: Phase 8 scenario tests on the live network. Needs CI green, then review and merge.
-- docs/phase-10 PR (this branch): needs review and merge.
-- Merged PR #24 (2026-11-09): deploy-cc.sh waits until every approver's peer sees all approvals before commit (main had gone red on that race); CI template now passes INTEGRATION_TIMEOUT_MIN to the tests (was always 30 min), project set to 60.
+- Nothing. All planned phases (1–10) and the security-audit batches B1–B5 + D3 are merged on main with CI green (2026-11-10).
+  Last merges: PR #21 Phase 8 e2e scenarios (all 15 flags, roles, deadlines, endorsement policies, 3-of-5 opening, concurrent
+  bidders), PR #24 deploy approval race + CI integration timeout (60 min), this docs PR (Phase 10).
 
 ## Next
-- Merge PR #21, then this docs PR (user says "ship"; both on main through PRs only).
 - Report, next revision (not in Phase 10 scope): §4 and §5.4 do not yet describe rule R1b (opening-key registration, write-once) or the
   COMPLAINT and AWARD key policies in full. §8 still says "R0–R17" but the code also has R0b, R0c, R1b, R14b, R18, R19.
   The §5.4 R14 row and the plan's doc fixes (docs/IMPLEMENTATION_PLAN.md lines 64, 136–137, 366, 385) were not re-checked here.
 - Report submission: name / student ID / teacher name, check the .docx is ≤15 pages, zip chaincode/, send the email
+- Optional: remote showcase for the teacher (cloudflared quick tunnel + scripts/showcase.sh + docs/DEMO_GUIDE.md), awaiting the user's go-ahead to download cloudflared.
 - Phase 11 items are optional; pick any (11.3 endorsement clock check, 11.4 3-node IPFS, 11.5 DKG, 11.6 anchoring)
 
 ## Open questions

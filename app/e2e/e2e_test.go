@@ -95,6 +95,7 @@ func TestLiveNetworkAndDemo(t *testing.T) {
 	}
 
 	if reuse {
+		scenarios(t, root)
 		faultTolerance(t, root)
 		loadCheck(t, root)
 		return
@@ -129,6 +130,7 @@ func TestLiveNetworkAndDemo(t *testing.T) {
 		return // do not pile fault injection on a network that already misbehaves
 	}
 	// the network stays up after the demo: reuse it
+	scenarios(t, root)
 	faultTolerance(t, root)
 	loadCheck(t, root)
 }
