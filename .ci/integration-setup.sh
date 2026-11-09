@@ -24,7 +24,7 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$DEST"
 
 fetch() { # <url> <sha256> <file>
-  curl -fsSL --retry 3 -o "$WORK/$3" "$1"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$WORK/$3" "$1"
   echo "$2  $WORK/$3" | sha256sum -c -
   tar -xzf "$WORK/$3" -C "$DEST"
 }

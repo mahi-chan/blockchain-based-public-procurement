@@ -128,13 +128,13 @@ jobs:
         run: |
           t="$RUNNER_TEMP/tools"; mkdir -p "$t/bin"
           sc="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
-          curl -sSfL -o "$t/$sc" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$sc"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 3 -o "$t/$sc" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$sc"
           echo "${SHELLCHECK_SHA256}  $t/$sc" | sha256sum -c -
           tar -xJf "$t/$sc" -C "$t/bin" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
           al="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
-          curl -sSfL -o "$t/$al" "$base/$al"
-          curl -sSfL -o "$t/actionlint-checksums.txt" "$base/actionlint_${ACTIONLINT_VERSION}_checksums.txt"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 3 -o "$t/$al" "$base/$al"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 3 -o "$t/actionlint-checksums.txt" "$base/actionlint_${ACTIONLINT_VERSION}_checksums.txt"
           (cd "$t" && grep " $al\$" actionlint-checksums.txt | sha256sum -c -)
           tar -xzf "$t/$al" -C "$t/bin" actionlint
           echo "$t/bin" >> "$GITHUB_PATH"
@@ -158,8 +158,8 @@ jobs:
           t="$RUNNER_TEMP/hadolint"; mkdir -p "$t"
           bin="hadolint-linux-x86_64"
           base="https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}"
-          curl -sSfL -o "$t/$bin" "$base/$bin"
-          curl -sSfL -o "$t/checksums.sha256" "$base/checksums.sha256"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 3 -o "$t/$bin" "$base/$bin"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 3 -o "$t/checksums.sha256" "$base/checksums.sha256"
           (cd "$t" && grep " \*$bin\$" checksums.sha256 | sha256sum -c -)
           chmod +x "$t/$bin"
           opts=()
@@ -339,8 +339,8 @@ jobs:
           t="$RUNNER_TEMP/trivy"; mkdir -p "$t"
           tgz="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
           base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
-          curl -sSfL -o "$t/$tgz" "$base/$tgz"
-          curl -sSfL -o "$t/checksums.txt" "$base/trivy_${TRIVY_VERSION}_checksums.txt"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 3 -o "$t/$tgz" "$base/$tgz"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 3 -o "$t/checksums.txt" "$base/trivy_${TRIVY_VERSION}_checksums.txt"
           (cd "$t" && grep " $tgz\$" checksums.txt | sha256sum -c - && tar -xzf "$tgz" trivy)
           # .trivyignore in the repo root is honoured automatically.
           "$t/trivy" fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed --no-progress .
@@ -348,8 +348,8 @@ jobs:
         run: |
           base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
           tgz="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -sSfL -o "$tgz" "$base/$tgz"
-          curl -sSfL -o checksums.txt "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 3 -o "$tgz" "$base/$tgz"
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 3 -o checksums.txt "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
           grep " $tgz\$" checksums.txt | sha256sum -c -
           tar -xzf "$tgz" gitleaks && rm -f "$tgz" checksums.txt
           ./gitleaks git . --redact --no-banner -v
