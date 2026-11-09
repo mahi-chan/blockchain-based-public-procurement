@@ -1,0 +1,182 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"pcbd/internal/fabric"
+)
+
+type call struct {
+	Identity, Fn string
+	Args         []string
+}
+
+// fakeGW is the test double of the custodial gateway: data and errs are keyed "identity|Fn|arg1|arg2".
+type fakeGW struct {
+	mu    sync.Mutex
+	data  map[string]string
+	errs  map[string]error
+	subs  []call
+	attrs map[string]string // "bppa/bidder1|bidderId" -> "B001"
+	n     int
+}
+
+func newFakeGW() *fakeGW {
+	return &fakeGW{data: map[string]string{}, errs: map[string]error{}, attrs: map[string]string{"bppa/bidder1|bidderId": "B001", "bppa/bidder2|bidderId": "B002"}}
+}
+
+func gwKey(identity, fn string, args []string) string {
+	return strings.Join(append([]string{identity, fn}, args...), "|")
+}
+
+func (f *fakeGW) Evaluate(identity, fn string, args ...string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := gwKey(identity, fn, args)
+	if err, ok := f.errs[k]; ok {
+		return nil, err
+	}
+	if v, ok := f.data[k]; ok {
+		return []byte(v), nil
+	}
+	return nil, fmt.Errorf("not found: %s", k)
+}
+
+func (f *fakeGW) Submit(identity, fn string, args ...string) (fabric.TxResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.subs = append(f.subs, call{identity, fn, args})
+	if err, ok := f.errs[gwKey(identity, fn, args)]; ok {
+		return fabric.TxResult{}, err
+	}
+	f.n++
+	return fabric.TxResult{Payload: []byte(f.data[gwKey(identity, fn, args)]), TxID: fmt.Sprintf("%064x", f.n), Block: uint64(f.n)}, nil
+}
+
+func (f *fakeGW) Attribute(identity, name string) (string, error) {
+	if v, ok := f.attrs[identity+"|"+name]; ok {
+		return v, nil
+	}
+	return "", fmt.Errorf("no attribute %s", name)
+}
+
+var (
+	acctTemplate     string // accounts.json of a once-initialised state dir (argon2 is slow; share the hashes)
+	acctTemplatePW   map[string]string
+	acctTemplateOnce sync.Once
+)
+
+// newTestPortal returns a portal on a fresh state dir with all accounts, plus identity -> password.
+func newTestPortal(t *testing.T) (*portal, *fakeGW, map[string]string) {
+	t.Helper()
+	acctTemplateOnce.Do(func() {
+		dir := filepath.Join(os.TempDir(), fmt.Sprintf("pcbd-test-accts-%d", os.Getpid()))
+		_ = os.RemoveAll(dir)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		st, _ := openState(dir)
+		creds, err := newAccountStore(st, time.Now).initAccounts(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, accountsFile))
+		acctTemplate, acctTemplatePW = string(b), map[string]string{}
+		for _, c := range creds {
+			acctTemplatePW[c.Identity] = c.Password
+		}
+		_ = os.RemoveAll(dir)
+	})
+	st := newState(t)
+	if err := os.WriteFile(filepath.Join(st.root, accountsFile), []byte(acctTemplate), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clk := &clock{time.Unix(1_800_000_000, 0)}
+	p, err := newPortal(st, &api{idx: map[string]*entry{}}, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw := map[string]string{}
+	for k, v := range acctTemplatePW {
+		pw[k] = v
+	}
+	return p, newFakeGW(), pw
+}
+
+func (p *portal) handler() http.Handler {
+	m := http.NewServeMux()
+	p.register(m)
+	return secure(m)
+}
+
+// login opens a session for identity directly (the login form is tested separately) and returns its cookie.
+func (p *portal) login(t *testing.T, identity string) *http.Cookie {
+	t.Helper()
+	id, _, err := p.sess.create(username(identity))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Cookie{Name: sessionCookie, Value: id}
+}
+
+func postForm(t *testing.T, h http.Handler, path string, c *http.Cookie, csrf string, v url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	if v == nil {
+		v = url.Values{}
+	}
+	if csrf != "" {
+		v.Set("csrf", csrf)
+	}
+	req := httptest.NewRequest("POST", path, strings.NewReader(v.Encode()))
+	req.Host = "example.com"
+	req.Header.Set("Origin", "http://example.com")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if c != nil {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func getAs(t *testing.T, h http.Handler, path string, c *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("GET", path, nil)
+	req.Host = "example.com"
+	if c != nil {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+var csrfRe = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+
+func csrfOf(t *testing.T, body string) string {
+	t.Helper()
+	m := csrfRe.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("no csrf field in %s", body)
+	}
+	return m[1]
+}
+
+func cookieNamed(rec *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
