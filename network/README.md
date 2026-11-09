@@ -16,11 +16,13 @@ bound to 127.0.0.1. Design and port/identity tables: `docs/IMPLEMENTATION_PLAN.m
 ./network.sh up        # crypto, genesis block, CAs, orderers, peers, CouchDB (random secrets -> .env.local)
 ./network.sh channel   # join orderers and peers, check discovery sees 6 peers
 ./network.sh enroll    # users.csv -> organizations/peerOrganizations/<domain>/users/<user>@<domain>/msp
+./network.sh reenroll [org/user]   # renew enrollment certificates
+./network.sh backup <dir>          # archive keys, secrets and volumes (nodes stopped)
 ./network.sh down      # remove containers, volumes, organizations/, channel-artifacts/, .env.local
 python3 tests/static_check.py   # offline checks (no Docker, no Fabric binaries needed; needs PyYAML)
 ```
 
-`./network.sh deploy [demo]` builds the CCaaS image (`demo` = 1 day = 5 s), packages it with mutual-TLS `connection.json` (private CA in `organizations/ccaas-tls/`, server cert SAN `procurechain-ccaas`), installs and approves on all 6 peers, commits with `--signature-policy "AND('BPPAMSP.peer','BCCMSP.peer')"` (committed by BPPA, CAG, ACC, BCC, LGED) and starts the `procurechain-ccaas` container; re-runs are idempotent. `./network.sh smoke` runs the peer-CLI checks (about 75 s), including key-level policy enforcement on real peers. `source network/env.sh` gives `setPeerEnv <org> [user]`, `userMSP`, `osnList`.
+`./network.sh deploy [demo]` builds the CCaaS image (`demo` = 1 day = 5 s), packages it with mutual-TLS `connection.json` (per-org private CA in `organizations/ccaas-tls/<org>/`), installs and approves on all 6 peers, commits with `--signature-policy "AND('BPPAMSP.peer','BCCMSP.peer')"` (committed by BPPA, CAG, ACC, BCC, LGED) and starts the six `procurechain-ccaas-<org>` containers; re-runs are idempotent. `./network.sh smoke` runs the peer-CLI checks (about 75 s), including key-level policy enforcement on real peers. `source network/env.sh` gives `setPeerEnv <org> [user]`, `userMSP`, `osnList`.
 
 ## Secrets and pins
 
@@ -107,10 +109,59 @@ issued by the same organisation's TLS CA). Mutual TLS on orderer-to-orderer traf
 server-TLS only (clients authenticate with signed proposals); CouchDB is unpublished and credential-protected
 because Fabric's CouchDB client does not speak TLS.
 
-## Limitations (chaincode-as-a-service)
+## Chaincode-as-a-service (one container per peer org)
 
-One shared CCaaS client key sits in the chaincode package, so every peer operator who installs it can read it and
-impersonate the peers to the chaincode container. Production needs per-org packages with per-org client certificates.
-The CCaaS CA key is deleted after signing; re-running `deploy` reuses the existing certificates, and a full `down`/`up`
-cycle regenerates them.
-The CCaaS TLS certificates are valid for 3 years; after expiry run `down`/`up`, or delete `organizations/ccaas-tls/` and redeploy.
+`deploy [demo|real]` runs six containers `procurechain-ccaas-<org>`, each with its own private TLS CA, server key and
+peer client certificate (`organizations/ccaas-tls/<org>/`), and one package per org whose `connection.json` points at
+that org's container only. A peer operator therefore holds no key that works against another org's container.
+The package label is `procurechain_<version>_<demo|real>_<image id>`: the package ID changes whenever the code (image)
+changes, and `deploy` then commits sequence+1. The image is built once per source hash, so redeploying unchanged code
+keeps the sequence. A `demo` deploy is refused if any approving org's package label says `real`; it also fails closed when an approval
+cannot be read. Definitions committed before the mode was put in the label are not detected (no `_real_` in the label).
+The chaincode itself refuses to start a demotime build unless `PCBD_ALLOW_DEMOTIME=1` (set by `deploy demo` only). There is no
+default image in `compose-cc.yaml`. The CCaaS CA keys are deleted after signing; the certificates last 3 years
+(`cert_expiry_check` warns 30 days ahead), then delete `organizations/ccaas-tls/` and redeploy.
+
+## Operations
+
+- Expiry: `deploy` and `smoke` scan every certificate under `organizations/`; they warn under 30 days and fail on an
+  expired one. Users renew with `./network.sh reenroll [org/user]` (fabric-ca-client reenroll with the current
+  certificate; new key, same attributes, checked before the MSP is swapped). Reenroll does NOT revoke the old
+  certificate (no revocation by design): it stays valid until it expires. For BIDDER users the command then calls
+  `UpdateBidderCert` as `bppa/registrar1` (the fingerprint is bound on chain); if that fails (chaincode not deployed,
+  or the bidder has a committed bid on an open tender) it prints the exact call a BPPA registrar must make. cryptogen node/TLS/Admin certificates (10 years) and the CCaaS certificates
+  have no reenroll path: re-issue and restart the node.
+- Operations endpoints (`:9443`, not published) require a client certificate from the node's TLS CA (orderers: any
+  orderer TLS CA); the compose healthchecks only test the port.
+- Memory: each CCaaS container is capped at 256m (`MEM_CC`, 6 x 256m); the CI profile lowers it to 128m.
+- Containers: `cap_drop: ALL` (peers, orderers, CAs keep only `DAC_OVERRIDE` to read the 0600 host-owned keys),
+  `no-new-privileges`, read-only root filesystem with tmpfs `/tmp`; CouchDB keeps the five capabilities its entrypoint
+  needs. Images are pinned `tag@sha256` in `versions.env`.
+- Backup: `./network.sh backup <dir>` (stop the nodes first) archives `organizations/` (MSPs, TLS, CCaaS TLS,
+  `fabric-ca-secrets/`), `.env.local`, `channel-artifacts/` and the volumes: peer ledgers, orderer WALs, CA databases,
+  CouchDB, IPFS. Opening-key shares (`opening-shares/`) are held by the TOC members and are not included. Keep the
+  archive encrypted and off the host.
+- Restore: `./network.sh down` is destructive, so on a clean host create the volumes with the same names
+  (`docker volume create pcbd-net_peer0.bppa.pcbd.bd`, ...), unpack each `vol-*.tar.gz` into its volume
+  (`docker run --rm -v <vol>:/v -v <dir>:/in --entrypoint tar couchdb:<ver> -C /v -xzf /in/vol-<vol>.tar.gz`), unpack
+  `files.tar.gz` into `network/`, then `docker compose ... up -d` (skip `crypto.sh`; `organizations/` already exists).
+
+## Bid privacy on the channel (D2)
+
+BPPA's plain clients are the bidders, so BPPAMSP Readers are `peer` and `admin` only. That removes bidders from the
+channel Readers, which gate block delivery at the orderers and the qscc/event/ChaincodeEvents ACLs at the peers
+(`configtx.yaml`, `Application.ACLs`). Bidders keep Writers (propose, broadcast), and `gateway/CommitStatus` (the SDK/gateway way to wait for a commit). `event/FilteredBlock` stays on Readers (it would leak bid counts and timing), so the peer CLI cannot `--waitForEvent` as a BPPA client; `smoke.sh` polls the admin's block height for those invokes.
+`smoke` checks that `bppa/bidder1` is refused by both qscc and the orderer, and that the BPPA admin is not. The IBAS and
+bank oracles (FinanceMSP, BankOracleMSP) are unaffected. Residual: members of the other orgs (for example LGED, as
+PE) can still read blocks; hiding bid identities from them relies on the chaincode-side restrictions.
+
+## D3 (per-org bootstrap): not done in this batch
+
+`crypto.sh` still generates all 15 orgs with one cryptogen run on one host, so that host holds every org's CA key.
+Planned design: `scripts/org-bootstrap.sh <org>` run by each org on its own host creates the org root CA, the TLS CA
+and its node/admin identities (openssl or fabric-ca), keeps private keys local (HSM through PKCS#11 in the node
+`BCCSP` section), and writes only the public MSP (`cacerts`, `tlscacerts`, `config.yaml`, orderer consenter certs)
+to an exchange directory. `configtx.yaml` already reads only `msp/` and the consenter certificates, so it can read
+that directory unchanged; the single-host demo loops over all orgs. Open work: the CA servers currently sign with the
+cryptogen CA key (needs an intermediate per org), and enrollment of peers/orderers from the org's own CA.
+

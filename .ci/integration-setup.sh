@@ -37,8 +37,9 @@ fetch "https://github.com/hyperledger/fabric-ca/releases/download/v${CA_VERSION}
 "$DEST/bin/fabric-ca-client" version | sed -n 1,2p
 if [ -n "${GITHUB_PATH:-}" ]; then echo "$DEST/bin" >>"$GITHUB_PATH"; fi
 
-for image in "hyperledger/fabric-peer:${FABRIC_VERSION}" "hyperledger/fabric-orderer:${FABRIC_VERSION}" \
-  "hyperledger/fabric-ca:${CA_VERSION}" "couchdb:${COUCHDB_VERSION}" "ipfs/kubo:${KUBO_VERSION}"; do
+# pulled by digest (tag@sha256), exactly what the compose files reference
+for image in "hyperledger/fabric-peer:${FABRIC_VERSION}@${FABRIC_PEER_DIGEST}" "hyperledger/fabric-orderer:${FABRIC_VERSION}@${FABRIC_ORDERER_DIGEST}" \
+  "hyperledger/fabric-ca:${CA_VERSION}@${FABRIC_CA_DIGEST}" "couchdb:${COUCHDB_VERSION}@${COUCHDB_DIGEST}" "ipfs/kubo:${KUBO_VERSION}@${KUBO_DIGEST}"; do
   docker pull --quiet "$image"
 done
 

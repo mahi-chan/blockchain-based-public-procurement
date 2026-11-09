@@ -119,9 +119,13 @@ Organizations:
     ID: BPPAMSP
     MSPDir: organizations/peerOrganizations/bppa.pcbd.bd/msp
     Policies:
+      # D2 bid privacy: BPPA's plain clients are the bidders (BIDDER role), so the org's Readers are its peer and its
+      # admins only. Channel Readers gate block delivery at the orderers and qscc/event/discovery at the peers, so a
+      # bidder cannot pull blocks (which hold other bidders' transactions). Bidders still sign proposals and
+      # broadcast (Writers stay member) and get commit status through the gateway (ACL below).
       Readers:
         Type: Signature
-        Rule: "OR('BPPAMSP.member')"
+        Rule: "OR('BPPAMSP.peer', 'BPPAMSP.admin')"
       Writers:
         Type: Signature
         Rule: "OR('BPPAMSP.member')"
@@ -306,6 +310,17 @@ Application: &ApplicationDefaults
     Endorsement:
       Type: Signature
       Rule: "AND('BPPAMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', OutOf(2, 'BCCMSP.peer', 'LGEDMSP.peer'))"
+  # Resources a bidder (BPPAMSP client) needs stay on Writers; everything that exposes blocks follows Readers.
+  ACLs:
+    gateway/CommitStatus: /Channel/Application/Writers
+    event/FilteredBlock: /Channel/Application/Readers
+    qscc/GetChainInfo: /Channel/Application/Readers
+    qscc/GetBlockByNumber: /Channel/Application/Readers
+    qscc/GetBlockByHash: /Channel/Application/Readers
+    qscc/GetBlockByTxID: /Channel/Application/Readers
+    qscc/GetTransactionByID: /Channel/Application/Readers
+    event/Block: /Channel/Application/Readers
+    gateway/ChaincodeEvents: /Channel/Application/Readers
   Capabilities:
     <<: *ApplicationCapabilities
 
