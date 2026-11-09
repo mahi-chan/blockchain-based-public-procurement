@@ -14,7 +14,7 @@ x-logging: &logging
 
 services:
   ipfs:
-    image: ipfs/kubo:${KUBO_VERSION:?set in versions.env}
+    image: ipfs/kubo:${KUBO_VERSION:?set in versions.env}@${KUBO_DIGEST:?set in versions.env}
     container_name: ipfs.pcbd.bd
     hostname: ipfs.pcbd.bd
     restart: unless-stopped

@@ -15,7 +15,7 @@ FABRIC_URL="https://github.com/hyperledger/fabric/releases/download/v${FABRIC_VE
 FABRIC_SHA256=b9c31fd490991e76f8acb1835dee09fc19fee5428cb13e190ee6e0bdd2c37858
 
 echo "==> static_check.py"
-python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user PyYAML
+python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user 'PyYAML==6.0.3'
 python3 network/tests/static_check.py
 
 echo "==> configtx.yaml with Fabric ${FABRIC_VERSION} configtxgen"

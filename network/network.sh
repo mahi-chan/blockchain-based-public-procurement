@@ -14,6 +14,8 @@ Usage: ./network.sh <command>
   enroll    register and enroll the users of users.csv at the org CAs   [--bench N]
   deploy    build the CCaaS image, package, install, approve and commit the chaincode   [demo]
   smoke     peer-CLI smoke test: 19 checks incl. key-level endorsement enforcement
+  reenroll  renew enrollment certificates at the org CA   [org/user]   (all users of users.csv when omitted)
+  backup    archive crypto material, secrets and volumes   <dir>   (nodes must be stopped; PCBD_BACKUP_HOT=1 to override)
   down      remove containers, volumes, generated material and secrets (idempotent)
 
 Prerequisites: Docker access for this user, Fabric ${FABRIC_VERSION} binaries (in \$FABRIC_SAMPLES/bin, default
@@ -57,15 +59,27 @@ cmd_smoke() {
   "$SCRIPT_DIR/scripts/smoke.sh" "$@"
 }
 
+cmd_reenroll() {
+  check_docker
+  "$SCRIPT_DIR/scripts/reenroll.sh" "$@"
+}
+
+cmd_backup() {
+  check_docker
+  "$SCRIPT_DIR/scripts/backup.sh" "$@"
+}
+
 cmd_down() {
   local f
   if (check_docker); then
     for f in "$NETWORK_DIR"/compose/compose-*.yaml; do
       [ -e "$f" ] || continue
       info "docker compose down: $(basename "$f")"
-      compose "$(basename "$f")" down -v --remove-orphans
+      # CC_IMAGE has no default in compose-cc.yaml; any value will do for `down`
+      CC_IMAGE=unused compose "$(basename "$f")" down -v --remove-orphans
     done
-    # chaincode runtime leftovers (Phase 3): CCaaS container and peer-built dev images
+    # chaincode runtime leftovers (Phase 3): the per-org CCaaS containers (compose-cc.yaml down covers them; this
+    # also removes containers of an older single-container deploy) and peer-built dev images
     docker rm -f procurechain-ccaas >/dev/null 2>&1 || true
     docker images -q 'dev-peer*' | sort -u | xargs -r docker rmi -f >/dev/null 2>&1 || true
     if docker network inspect pcbd >/dev/null 2>&1; then
@@ -88,6 +102,8 @@ case "${1:-}" in
   enroll) shift; cmd_enroll "$@" ;;
   deploy) shift; cmd_deploy "$@" ;;
   smoke) shift; cmd_smoke "$@" ;;
+  reenroll) shift; cmd_reenroll "$@" ;;
+  backup) shift; cmd_backup "$@" ;;
   down) shift; cmd_down "$@" ;;
   -h | --help | help) usage ;;
   *) usage; exit 1 ;;

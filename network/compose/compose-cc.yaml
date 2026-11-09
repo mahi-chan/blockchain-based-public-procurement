@@ -1,39 +1,131 @@
-# Chaincode-as-a-service container for procurechain. Started by scripts/deploy-cc.sh, which exports
-# CHAINCODE_ID (package ID from `peer lifecycle chaincode install`), CC_MODE (demo|real) and CC_USER
-# (uid:gid that can read the 0600 TLS key). The server certificate (SAN procurechain-ccaas) and the CA that
-# signed the peers' chaincode client certificate come from ../organizations/ccaas-tls (generated, untracked).
+# Chaincode-as-a-service containers for procurechain: one per peer organisation (6), each with its own TLS key and
+# its own private CA, so a peer only talks to its own chaincode container and the containers do not share keys.
+# Started by scripts/deploy-cc.sh, which exports CC_IMAGE (procurechain-ccaas:<demo|real>, no default: a bare
+# `compose up` must not silently run the accelerated-time demo build), CC_USER (uid:gid that can read the 0600 TLS
+# keys), PCBD_ALLOW_DEMOTIME (1 for the demo build) and CHAINCODE_ID_<ORG> (the org's package ID from `peer lifecycle chaincode install`). Material comes from
+# ../organizations/ccaas-tls/<org> (generated, untracked).
 name: pcbd-cc
 
+x-cc: &cc
+  image: ${CC_IMAGE:?set by scripts/deploy-cc.sh (procurechain-ccaas:demo or :real); there is no default}
+  restart: unless-stopped
+  mem_limit: ${MEM_CC:-256m}
+  read_only: true
+  user: "${CC_USER:-10001:10001}"
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+  networks:
+    - pcbd
+
 services:
-  procurechain-ccaas:
-    image: procurechain-ccaas:${CC_MODE:-demo}
-    container_name: procurechain-ccaas
-    hostname: procurechain-ccaas
-    restart: unless-stopped
-    mem_limit: 256m
-    read_only: true
-    user: "${CC_USER:-10001:10001}"
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+  procurechain-ccaas-bppa:
+    <<: *cc
+    container_name: procurechain-ccaas-bppa
+    hostname: procurechain-ccaas-bppa
     environment:
       CHAINCODE_SERVER_ADDRESS: 0.0.0.0:9999
-      CHAINCODE_ID: ${CHAINCODE_ID:-}
+      CHAINCODE_ID: ${CHAINCODE_ID_BPPA:-}
       CHAINCODE_TLS_KEY_FILE: /etc/ccaas/server.key
       CHAINCODE_TLS_CERT_FILE: /etc/ccaas/server.crt
       CHAINCODE_CLIENT_CA_FILE: /etc/ccaas/ca.crt
+      # 1 only for the accelerated-time demo build (the chaincode refuses to start a demotime build otherwise)
+      PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
     volumes:
-      - ../organizations/ccaas-tls/server.key:/etc/ccaas/server.key:ro
-      - ../organizations/ccaas-tls/server.crt:/etc/ccaas/server.crt:ro
-      - ../organizations/ccaas-tls/ca.crt:/etc/ccaas/ca.crt:ro
-    networks:
-      - pcbd
+      - ../organizations/ccaas-tls/bppa/server.key:/etc/ccaas/server.key:ro
+      - ../organizations/ccaas-tls/bppa/server.crt:/etc/ccaas/server.crt:ro
+      - ../organizations/ccaas-tls/bppa/ca.crt:/etc/ccaas/ca.crt:ro
+
+  procurechain-ccaas-bcc:
+    <<: *cc
+    container_name: procurechain-ccaas-bcc
+    hostname: procurechain-ccaas-bcc
+    environment:
+      CHAINCODE_SERVER_ADDRESS: 0.0.0.0:9999
+      CHAINCODE_ID: ${CHAINCODE_ID_BCC:-}
+      CHAINCODE_TLS_KEY_FILE: /etc/ccaas/server.key
+      CHAINCODE_TLS_CERT_FILE: /etc/ccaas/server.crt
+      CHAINCODE_CLIENT_CA_FILE: /etc/ccaas/ca.crt
+      # 1 only for the accelerated-time demo build (the chaincode refuses to start a demotime build otherwise)
+      PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
+    volumes:
+      - ../organizations/ccaas-tls/bcc/server.key:/etc/ccaas/server.key:ro
+      - ../organizations/ccaas-tls/bcc/server.crt:/etc/ccaas/server.crt:ro
+      - ../organizations/ccaas-tls/bcc/ca.crt:/etc/ccaas/ca.crt:ro
+
+  procurechain-ccaas-cag:
+    <<: *cc
+    container_name: procurechain-ccaas-cag
+    hostname: procurechain-ccaas-cag
+    environment:
+      CHAINCODE_SERVER_ADDRESS: 0.0.0.0:9999
+      CHAINCODE_ID: ${CHAINCODE_ID_CAG:-}
+      CHAINCODE_TLS_KEY_FILE: /etc/ccaas/server.key
+      CHAINCODE_TLS_CERT_FILE: /etc/ccaas/server.crt
+      CHAINCODE_CLIENT_CA_FILE: /etc/ccaas/ca.crt
+      # 1 only for the accelerated-time demo build (the chaincode refuses to start a demotime build otherwise)
+      PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
+    volumes:
+      - ../organizations/ccaas-tls/cag/server.key:/etc/ccaas/server.key:ro
+      - ../organizations/ccaas-tls/cag/server.crt:/etc/ccaas/server.crt:ro
+      - ../organizations/ccaas-tls/cag/ca.crt:/etc/ccaas/ca.crt:ro
+
+  procurechain-ccaas-acc:
+    <<: *cc
+    container_name: procurechain-ccaas-acc
+    hostname: procurechain-ccaas-acc
+    environment:
+      CHAINCODE_SERVER_ADDRESS: 0.0.0.0:9999
+      CHAINCODE_ID: ${CHAINCODE_ID_ACC:-}
+      CHAINCODE_TLS_KEY_FILE: /etc/ccaas/server.key
+      CHAINCODE_TLS_CERT_FILE: /etc/ccaas/server.crt
+      CHAINCODE_CLIENT_CA_FILE: /etc/ccaas/ca.crt
+      # 1 only for the accelerated-time demo build (the chaincode refuses to start a demotime build otherwise)
+      PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
+    volumes:
+      - ../organizations/ccaas-tls/acc/server.key:/etc/ccaas/server.key:ro
+      - ../organizations/ccaas-tls/acc/server.crt:/etc/ccaas/server.crt:ro
+      - ../organizations/ccaas-tls/acc/ca.crt:/etc/ccaas/ca.crt:ro
+
+  procurechain-ccaas-civil:
+    <<: *cc
+    container_name: procurechain-ccaas-civil
+    hostname: procurechain-ccaas-civil
+    environment:
+      CHAINCODE_SERVER_ADDRESS: 0.0.0.0:9999
+      CHAINCODE_ID: ${CHAINCODE_ID_CIVIL:-}
+      CHAINCODE_TLS_KEY_FILE: /etc/ccaas/server.key
+      CHAINCODE_TLS_CERT_FILE: /etc/ccaas/server.crt
+      CHAINCODE_CLIENT_CA_FILE: /etc/ccaas/ca.crt
+      # 1 only for the accelerated-time demo build (the chaincode refuses to start a demotime build otherwise)
+      PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
+    volumes:
+      - ../organizations/ccaas-tls/civil/server.key:/etc/ccaas/server.key:ro
+      - ../organizations/ccaas-tls/civil/server.crt:/etc/ccaas/server.crt:ro
+      - ../organizations/ccaas-tls/civil/ca.crt:/etc/ccaas/ca.crt:ro
+
+  procurechain-ccaas-lged:
+    <<: *cc
+    container_name: procurechain-ccaas-lged
+    hostname: procurechain-ccaas-lged
+    environment:
+      CHAINCODE_SERVER_ADDRESS: 0.0.0.0:9999
+      CHAINCODE_ID: ${CHAINCODE_ID_LGED:-}
+      CHAINCODE_TLS_KEY_FILE: /etc/ccaas/server.key
+      CHAINCODE_TLS_CERT_FILE: /etc/ccaas/server.crt
+      CHAINCODE_CLIENT_CA_FILE: /etc/ccaas/ca.crt
+      # 1 only for the accelerated-time demo build (the chaincode refuses to start a demotime build otherwise)
+      PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
+    volumes:
+      - ../organizations/ccaas-tls/lged/server.key:/etc/ccaas/server.key:ro
+      - ../organizations/ccaas-tls/lged/server.crt:/etc/ccaas/server.crt:ro
+      - ../organizations/ccaas-tls/lged/ca.crt:/etc/ccaas/ca.crt:ro
 
 networks:
   pcbd:

@@ -13,6 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 check_fabric_bins peer
 need_tools
+cert_expiry_check # warn < 30 days, fail on an expired certificate
 D="${SMOKE_DAY:-5}"
 RUN=$(date +%s)
 T="SMOKE-$RUN"
@@ -46,7 +47,23 @@ pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1: $(printf '%s' "$2" | grep -vF '[grpc]' | tail -c 500)"; FAILS=$((FAILS + 1)); }
 # expect <name> <output> <fixed string that must appear>
 expect() { if printf '%s' "$2" | grep -qF -- "$3"; then pass "$1"; else fail "$1" "expected '$3' in: $2"; fi; }
-valid() { expect "$1" "$2" "committed with status (VALID)"; sleep 2; } # let the other peers commit before the next endorsement
+# Bounded poll (60 s) until the four endorsing peers report the same block height, so the next endorsement sees the
+# committed state of the previous transaction. Replaces fixed sleeps.
+wait_sync() {
+  local i k h
+  local -a hs=()
+  for ((i = 0; i < 60; i++)); do
+    hs=()
+    for k in bppa bcc lged cag; do
+      h=$(setPeerEnv "$k" && peer channel getinfo -c "$CHANNEL" 2>/dev/null | grep -o '"height":[0-9]*' | head -n1) || h=""
+      hs+=("$h")
+    done
+    if [ -n "${hs[0]}" ] && [ "$(printf '%s\n' "${hs[@]}" | sort -u | wc -l)" = 1 ]; then return 0; fi
+    sleep 1
+  done
+  fail peers-in-sync "block heights still differ after 60 s: ${hs[*]}"
+}
+valid() { expect "$1" "$2" "committed with status (VALID)"; wait_sync; }
 
 cert=$(userMSP bppa bidder1)/signcerts/cert.pem
 fp=$(openssl x509 -in "$cert" -outform DER | sha256sum | cut -c1-64)
@@ -62,7 +79,7 @@ valid register "$(invoke bppa registrar1 bppa,bcc RegisterBidder "$BIDDER" "$(sh
 expect wrong-role "$(invoke bppa bidder1 bppa,bcc RegisterBidder B999 "$(sha REG-B999)" "$fp")" "is not allowed, role"
 # bppa/bidder1 (bidderId B001) bids below; register B001 once (an "already registered" error on a re-run is fine)
 invoke bppa registrar1 bppa,bcc RegisterBidder B001 "$(sha REG-B001)" "$fp" >/dev/null
-sleep 2
+wait_sync
 # 3 (new keys: chaincode-level policy BPPA AND BCC)
 valid publish "$(invoke lged pe1 bppa,bcc PublishTender "$T" "Smoke road" RFQ "$(sha "doc-$T")" "$est" 10000 1 "$closing" "$opening")"
 # 4
@@ -75,9 +92,9 @@ valid submit-bid "$(invoke bppa bidder1 bppa,bcc SubmitBid "$T" "$bidcommit" "ip
 # 5 (TENDER key policy: PE AND BPPA; BPPA+BCC alone must be rejected by the real peers at commit time)
 newclose=$((closing + 2 * D))
 expect sbe-reject "$(invoke lged pe1 bppa,bcc AmendTender "$T" "$(sha "doc2-$T")" "$newclose" "$(sha "reason-$T")")" "ENDORSEMENT_POLICY_FAILURE"
-sleep 2
+wait_sync
 expect sbe-reject-no-bppa "$(invoke lged pe1 lged,bcc AmendTender "$T" "$(sha "doc2-$T")" "$newclose" "$(sha "reason-$T")")" "ENDORSEMENT_POLICY_FAILURE"
-sleep 2
+wait_sync
 # 6
 valid sbe-accept "$(invoke lged pe1 lged,bppa,bcc AmendTender "$T" "$(sha "doc2-$T")" "$newclose" "$(sha "reason-$T")")"
 q=$(query civil public GetTender "$T")
@@ -96,10 +113,22 @@ q=$(query civil public GetTender "$T")
 if [ "$(jq -r .status <<<"$q" 2>/dev/null)" = OPENED ]; then pass opened; else fail opened "$q"; fi
 valid reveal-bid "$(invoke bppa bidder1 bppa,bcc RevealBid "$T" B001 900000 "$bidsalt")"
 expect award-reject "$(invoke lged tec1 lged,bppa,bcc FinalizeEvaluation "$T" 1000000 "$salt" '[]')" "ENDORSEMENT_POLICY_FAILURE"
-sleep 2
+wait_sync
 valid award-accept-cag "$(invoke lged tec1 lged,bppa,cag,bcc FinalizeEvaluation "$T" 1000000 "$salt" '[]')"
 q=$(query civil public GetTender "$T")
 if [ "$(jq -r .status <<<"$q" 2>/dev/null)" = FAILED ] && [ "$(jq -r .winnerBidderID <<<"$q")" = "" ]; then pass award-written; else fail award-written "$q"; fi
+
+# D2: a bidder (plain BPPAMSP client) must not read blocks, neither from the peer (qscc) nor from the orderer (deliver);
+# the BPPA admin still can.
+setPeerEnv bppa bidder1
+out=$(peer channel getinfo -c "$CHANNEL" 2>&1 || true)
+if printf '%s' "$out" | grep -qiE 'access denied|not authorized|forbidden|permission'; then pass acl-bidder-no-qscc; else fail acl-bidder-no-qscc "$out"; fi
+out=$(peer channel fetch newest "${TMPDIR:-/tmp}/smoke-$RUN.block" -c "$CHANNEL" "${ORDERER_ARGS[@]}" 2>&1 || true)
+rm -f "${TMPDIR:-/tmp}/smoke-$RUN.block"
+if printf '%s' "$out" | grep -qiE 'FORBIDDEN|access denied|not authorized'; then pass acl-bidder-no-deliver; else fail acl-bidder-no-deliver "$out"; fi
+setPeerEnv bppa
+out=$(peer channel getinfo -c "$CHANNEL" 2>&1 || true)
+if printf '%s' "$out" | grep -q '"height"'; then pass acl-admin-qscc; else fail acl-admin-qscc "$out"; fi
 
 if [ "$FAILS" -ne 0 ]; then echo "smoke: $FAILS check(s) FAILED" >&2; exit 1; fi
 echo "smoke: all checks passed"

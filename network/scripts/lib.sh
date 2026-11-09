@@ -111,3 +111,24 @@ ensure_docker_network() {
     docker network create pcbd >/dev/null
   }
 }
+
+# cert_expiry_check: scan every certificate under organizations/ (MSPs, user enrollments, TLS, CCaaS TLS). Warns for
+# certificates that expire within 30 days (renew users: './network.sh reenroll'), dies if any is already expired.
+# CA keys and the fabric-ca-* secrets directories are not certificates and are skipped.
+cert_expiry_check() {
+  [ -d "$ORG_DIR" ] || return 0
+  local f expired=0 soon=0
+  while IFS= read -r f; do
+    openssl x509 -in "$f" -noout >/dev/null 2>&1 || continue # not a certificate (for a bundle the first block is checked)
+    if ! openssl x509 -in "$f" -noout -checkend 0 >/dev/null; then
+      warn "EXPIRED certificate: ${f#"$ORG_DIR"/}"
+      expired=$((expired + 1))
+    elif ! openssl x509 -in "$f" -noout -checkend 2592000 >/dev/null; then
+      warn "certificate expires within 30 days: ${f#"$ORG_DIR"/} ($(openssl x509 -in "$f" -noout -enddate))"
+      soon=$((soon + 1))
+    fi
+  done < <(find "$ORG_DIR" -type f \( -name '*.pem' -o -name '*.crt' \) -not -path '*/fabric-ca-secrets/*' -not -path '*/fabric-ca-admins/*')
+  [ "$expired" -eq 0 ] || die "$expired expired certificate(s). Renew user certificates with './network.sh reenroll'; node and TLS certificates need a re-issue (see README, 'Operations')."
+  [ "$soon" -eq 0 ] || warn "$soon certificate(s) expire within 30 days"
+  return 0
+}
