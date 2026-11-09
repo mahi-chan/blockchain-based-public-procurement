@@ -11,7 +11,7 @@
 #     EXTRA_BUILD_TAGS          Go only. Space-separated tag sets (commas inside one set = several tags, e.g. "a,b").
 #                               Each set gets an extra `go vet -tags` + `go test -race -tags` run per module in stage 2,
 #                               as its own log group.
-#     INTEGRATION_TIMEOUT_MIN   timeout of stage 5 in minutes, 1-360 (default 30).
+#     INTEGRATION_TIMEOUT_MIN   timeout of the stage 5 tests in minutes, 1-360 (default 30); the job gets 15 more for setup.
 #     INTEGRATION_SECRETS       repository secrets stage 5 exports as env vars, e.g. "API_KEY DB_URL" (default: none).
 #     FUZZ_TIME                 Go only. Go duration per fuzz target (e.g. 20s, 1m30s); 0 or absent = off. Stage 2 then finds
 #                               every `func FuzzX` in *_test.go per module and runs `go test -run=^$ -fuzz=^FuzzX$
@@ -118,13 +118,13 @@ jobs:
               if ! printf '%s\n' "$val" | grep -Eq "$re"; then
                 echo "::warning::.ci/config: ignoring invalid value for $key"
               elif [ "$key" = INTEGRATION_TIMEOUT_MIN ]; then
-                if [ "$val" -ge 1 ] && [ "$val" -le 360 ]; then timeout_min=$val; else echo "::warning::.ci/config: INTEGRATION_TIMEOUT_MIN must be 1-360; using 30"; fi
+                if [ "$val" -ge 1 ] && [ "$val" -le 360 ]; then timeout_min=$val; echo "$key=$val" >> "$GITHUB_ENV"; else echo "::warning::.ci/config: INTEGRATION_TIMEOUT_MIN must be 1-360; using 30"; fi
               else
                 echo "$key=$val" >> "$GITHUB_ENV"
               fi
             done
           fi
-          echo "integration_timeout=$timeout_min" >> "$GITHUB_OUTPUT"
+          echo "integration_timeout=$(( timeout_min + 15 > 360 ? 360 : timeout_min + 15 ))" >> "$GITHUB_OUTPUT" # job = tests + setup headroom
       - name: Install shellcheck and actionlint (checksum-verified)
         run: |
           t="$RUNNER_TEMP/tools"; mkdir -p "$t/bin"
@@ -206,13 +206,13 @@ jobs:
               if ! printf '%s\n' "$val" | grep -Eq "$re"; then
                 echo "::warning::.ci/config: ignoring invalid value for $key"
               elif [ "$key" = INTEGRATION_TIMEOUT_MIN ]; then
-                if [ "$val" -ge 1 ] && [ "$val" -le 360 ]; then timeout_min=$val; else echo "::warning::.ci/config: INTEGRATION_TIMEOUT_MIN must be 1-360; using 30"; fi
+                if [ "$val" -ge 1 ] && [ "$val" -le 360 ]; then timeout_min=$val; echo "$key=$val" >> "$GITHUB_ENV"; else echo "::warning::.ci/config: INTEGRATION_TIMEOUT_MIN must be 1-360; using 30"; fi
               else
                 echo "$key=$val" >> "$GITHUB_ENV"
               fi
             done
           fi
-          echo "integration_timeout=$timeout_min" >> "$GITHUB_OUTPUT"
+          echo "integration_timeout=$(( timeout_min + 15 > 360 ? 360 : timeout_min + 15 ))" >> "$GITHUB_OUTPUT" # job = tests + setup headroom
       - name: Run unit tests (race detector + coverage)
         run: |
           mkdir -p reports; rc=0
@@ -425,13 +425,13 @@ jobs:
               if ! printf '%s\n' "$val" | grep -Eq "$re"; then
                 echo "::warning::.ci/config: ignoring invalid value for $key"
               elif [ "$key" = INTEGRATION_TIMEOUT_MIN ]; then
-                if [ "$val" -ge 1 ] && [ "$val" -le 360 ]; then timeout_min=$val; else echo "::warning::.ci/config: INTEGRATION_TIMEOUT_MIN must be 1-360; using 30"; fi
+                if [ "$val" -ge 1 ] && [ "$val" -le 360 ]; then timeout_min=$val; echo "$key=$val" >> "$GITHUB_ENV"; else echo "::warning::.ci/config: INTEGRATION_TIMEOUT_MIN must be 1-360; using 30"; fi
               else
                 echo "$key=$val" >> "$GITHUB_ENV"
               fi
             done
           fi
-          echo "integration_timeout=$timeout_min" >> "$GITHUB_OUTPUT"
+          echo "integration_timeout=$(( timeout_min + 15 > 360 ? 360 : timeout_min + 15 ))" >> "$GITHUB_OUTPUT" # job = tests + setup headroom
       - name: Discover integration tests (//go:build integration)
         id: disc
         run: |

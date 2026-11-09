@@ -27,6 +27,7 @@ Phases 1–6 built; main runs live in CI on every push: full network up (7 Smart
 - Branch + PR per phase, code-reviewer + security-reviewer before merge; merging needs the user's OK
 
 ## In progress
+- PR fix/ci-deploy-race-timeout (2026-11-09): main went red twice: deploy-cc.sh checked commit readiness on BPPA's peer before LGED's approval block reached it (now polls every approver's peer, ≤60 s); the CI template never exported INTEGRATION_TIMEOUT_MIN to go test (always 30 min; fixed in ~/dotclaude go/node/python templates + project copy; job gets +15 min), Phase 8 scenarios need >30 min on a 2-vCPU runner → 60.
 - PR #5 Phase 6 oracles + B4 (bank re-issue on amend, IBAS cursor, scheduled-amount payments, coi refuses redacted lists): CI green, security review APPROVE; code review running; then the user's OK to merge.
 - PR #12 B2 client (D1 3-of-5 defaults, reveal pre-check, read-conflict retry, price not in argv, wipe guard): gosec G404 fixed, main merged, CI running; needs review after #5 lands (demo.sh overlap).
 - PR #14 B5 CI: only secrets named in .ci/config INTEGRATION_SECRETS reach stage 5 (template in ~/dotclaude, uncommitted there). GitHub environments not used: private repos need a paid plan.
