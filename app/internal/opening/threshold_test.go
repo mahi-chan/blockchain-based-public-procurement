@@ -445,7 +445,11 @@ func TestKeyHashIsStableAndMatchesCanonicalBytes(t *testing.T) {
 	if h1 != h2 || h1 != hex.EncodeToString(sum[:]) {
 		t.Fatalf("hash not canonical: %s %s", h1, h2)
 	}
-	pub.Pub = pub.Pub[:62] + "00"
+	last := "00"
+	if pub.Pub[62:] == last { // a random key ends in 00 once in 256 runs: the edit must change the key
+		last = "01"
+	}
+	pub.Pub = pub.Pub[:62] + last
 	if h3, _ := KeyHash(pub); h3 == h1 {
 		t.Fatal("different key, same hash")
 	}
