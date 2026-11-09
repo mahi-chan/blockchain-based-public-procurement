@@ -172,6 +172,7 @@ func attachPortal(a *api, root string, gw gateway, ipfsStore store, ts timescale
 		return err
 	}
 	p.gw, p.ipfs, p.ts, p.cfg = gw, ipfsStore, ts, pc
+	p.health = &netHealth{gw: gw, channel: envOr("PCBD_CHANNEL", "procurement")}
 	p.bank = &bankClient{url: pc.BankURL, caFile: pc.BankCA, certFile: pc.OracleCert, keyFile: pc.OracleKey}
 	a.web = p
 	return nil

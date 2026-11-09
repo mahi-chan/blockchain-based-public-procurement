@@ -70,6 +70,7 @@ func (p *portal) register(m *http.ServeMux) {
 	}
 	m.HandleFunc("GET /tenders/{id}", p.auth(p.tenderPage))
 	m.HandleFunc("GET /tenders/{id}/audit", p.auditPage)
+	m.HandleFunc("GET /system", p.systemPage)
 	m.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS())))
 }
 
