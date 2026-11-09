@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"pcbd/internal/fabric"
+	"pcbd/internal/ipfs"
 )
 
 type call struct {
@@ -70,6 +71,26 @@ func (f *fakeGW) Attribute(identity, name string) (string, error) {
 	return "", fmt.Errorf("no attribute %s", name)
 }
 
+// Admin serves qscc reads from data keyed "<org>/Admin|Fn|arg".
+func (f *fakeGW) Admin(org string) (evaluator, error) {
+	return adminEval{f, org + "/Admin"}, nil
+}
+
+type adminEval struct {
+	f  *fakeGW
+	id string
+}
+
+func (a adminEval) Evaluate(fn string, args ...string) ([]byte, error) {
+	return a.f.Evaluate(a.id, fn, args...)
+}
+
+var (
+	_ gateway = (*fakeGW)(nil)
+	_ gateway = (*pool)(nil)
+	_ store   = ipfs.Kubo{}
+)
+
 var (
 	acctTemplate     string // accounts.json of a once-initialised state dir (argon2 is slow; share the hashes)
 	acctTemplatePW   map[string]string
@@ -110,7 +131,9 @@ func newTestPortal(t *testing.T) (*portal, *fakeGW, map[string]string) {
 	for k, v := range acctTemplatePW {
 		pw[k] = v
 	}
-	return p, newFakeGW(), pw
+	gw := newFakeGW()
+	p.gw = gw
+	return p, gw, pw
 }
 
 func (p *portal) handler() http.Handler {
@@ -180,3 +203,5 @@ func cookieNamed(rec *httptest.ResponseRecorder, name string) *http.Cookie {
 	}
 	return nil
 }
+
+func chmod(p string, m os.FileMode) error { return os.Chmod(p, m) }

@@ -1,8 +1,11 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -129,5 +132,47 @@ func TestAuthRedirectsWithoutCookie(t *testing.T) {
 	}
 	if r := postForm(t, p.handler(), "/logout", nil, "x", nil); r.Header().Get("Location") != "/login" {
 		t.Fatal(r.Header())
+	}
+}
+
+func TestSessionSavePersistsFlash(t *testing.T) {
+	p, _, _ := newTestPortal(t)
+	c := p.login(t, "lged/pe1")
+	s, _ := p.sess.get(c.Value)
+	s.Flash = &confirmation{Message: "Published", TxID: "abc"}
+	if err := p.sess.save(c.Value, s); err != nil {
+		t.Fatal(err)
+	}
+	p2, err := newPortal(p.st, p.api, p.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := p2.sess.get(c.Value); !ok || got.Flash == nil || got.Flash.TxID != "abc" {
+		t.Fatal(got, ok)
+	}
+	p.sess.destroy(c.Value)
+	if err := p.sess.save(c.Value, s); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.sess.get(c.Value); ok {
+		t.Fatal("save must not resurrect a destroyed session")
+	}
+}
+
+func TestCorruptStateFilesFailClosed(t *testing.T) {
+	st := newState(t)
+	for _, f := range []string{sessionsFile, accountsFile} {
+		if err := os.WriteFile(filepath.Join(st.root, f), []byte("not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := newSessionStore(st, time.Now); err == nil {
+		t.Fatal("corrupt sessions.json accepted")
+	}
+	if _, err := newAccountStore(st, time.Now).authenticate("lged-pe1", "x", "c"); err == nil || errors.Is(err, errBadLogin) {
+		t.Fatalf("corrupt accounts.json must be an error, not a bad login: %v", err)
+	}
+	if (&lockedError{Until: time.Unix(0, 0)}).Error() == "" || envOr("PCBD_NO_SUCH_ENV_VAR", "d") != "d" {
+		t.Fatal()
 	}
 }

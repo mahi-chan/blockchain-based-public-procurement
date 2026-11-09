@@ -26,6 +26,7 @@ type ledger interface {
 type api struct {
 	led ledger
 	tx  func(user, fn string, args []string) ([]byte, error) // nil unless --demo-actors
+	web *portal                                              // nil when there is no state directory
 
 	mu  sync.Mutex
 	idx map[string]*entry // tenderID -> cached view, refreshed after an event for the tender
@@ -51,6 +52,10 @@ func (a *api) routes() http.Handler {
 	m.HandleFunc("POST /api/verify", a.verify)
 	m.HandleFunc("GET /api/flags", a.allFlags)
 	m.HandleFunc("POST /api/tx/{fn}", a.demoTx)
+	m.HandleFunc("GET /healthz", a.healthz)
+	if a.web != nil {
+		a.web.register(m)
+	}
 	m.Handle("GET /", http.FileServerFS(uiFS()))
 	return secure(m)
 }
@@ -66,6 +71,36 @@ func secure(next http.Handler) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// healthz is what .cd/deploy.sh polls: any answer from the chaincode (even "not found") proves the ledger path works.
+func (a *api) healthz(w http.ResponseWriter, _ *http.Request) {
+	_, err := a.led.Evaluate("GetTender", "__healthz__")
+	if err == nil || chaincodeAnswered(err) {
+		writeJSON(w, 200, healthBody{"ok", "ok"})
+		return
+	}
+	log.Println("healthz: ledger unavailable:", fabric.ErrorMessage(err))
+	writeJSON(w, http.StatusServiceUnavailable, healthBody{"degraded", "unavailable"})
+}
+
+type healthBody struct {
+	Status string `json:"status"`
+	Ledger string `json:"ledger"`
+}
+
+// chaincodeAnswered reports whether err is a chaincode-level rejection (the peer and chaincode are up).
+func chaincodeAnswered(err error) bool {
+	if strings.Contains(fabric.ErrorMessage(err), "not found") {
+		return true
+	}
+	if st, ok := status.FromError(err); ok {
+		switch st.Code() {
+		case codes.Aborted, codes.Unknown, codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound:
+			return true
+		}
+	}
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

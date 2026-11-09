@@ -246,9 +246,9 @@ func TestRunRejectsUnsafeFlags(t *testing.T) {
 }
 
 func TestTxRunnerConnectFailure(t *testing.T) {
-	tx := newTxRunner(fabric.Config{NetworkDir: t.TempDir()})
-	if _, err := tx("lged/nobody", "Fn", nil); err == nil {
-		t.Fatal("expected a connect error for an unenrolled user")
+	tx := poolTx(newPool(fabric.Config{NetworkDir: t.TempDir()}))
+	if _, err := tx("lged/pe1", "Fn", nil); err == nil || errors.Is(err, errNotServed) {
+		t.Fatalf("expected a connect error for an unenrolled user, got %v", err)
 	}
 }
 

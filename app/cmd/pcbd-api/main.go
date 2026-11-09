@@ -11,11 +11,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sync"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"pcbd/internal/fabric"
+	"pcbd/internal/ipfs"
 )
 
 func main() {
@@ -35,9 +36,24 @@ func run(args []string) error {
 	network := fs.String("network", "./network", "network directory with organizations/")
 	as := fs.String("as", "civil/public", "identity for reads (the civil observer peer)")
 	demo := fs.Bool("demo-actors", false, "enable POST /api/tx/{fn} (server holds user keys; loopback only)")
+	stateRoot := fs.String("state", defaultStateDir(os.Getenv), "state directory (accounts, sessions, custodial secrets); no directory means public pages only")
+	scale := fs.String("timescale", "real", "rule time scale of the chaincode build: real, demo or showcase")
+	ipfsAPI := fs.String("ipfs-api", envOr("PCBD_IPFS_API", ipfs.DefaultAPI), "Kubo RPC address")
+	var pc portalConfig
+	fs.StringVar(&pc.BankURL, "bank-url", "https://127.0.0.1:8091", "bank oracle URL")
+	fs.StringVar(&pc.BankCA, "bank-ca", "", "bank oracle TLS CA (default <state>/oracle/bank-tls.crt)")
+	fs.StringVar(&pc.OracleCert, "oracle-client-cert", "", "portal client certificate for the oracle (default <state>/oracle-client/portal.crt)")
+	fs.StringVar(&pc.OracleKey, "oracle-client-key", "", "portal client key for the oracle (default <state>/oracle-client/portal.key)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	ts, ok := timescales[*scale]
+	if !ok {
+		return fmt.Errorf("--timescale %q must be real, demo or showcase", *scale)
+	}
+	defStr(&pc.BankCA, filepath.Join(*stateRoot, "oracle", "bank-tls.crt"))
+	defStr(&pc.OracleCert, filepath.Join(*stateRoot, "oracle-client", "portal.crt"))
+	defStr(&pc.OracleKey, filepath.Join(*stateRoot, "oracle-client", "portal.key"))
 	if err := checkListen(*listen, *public); err != nil {
 		return err
 	}
@@ -58,9 +74,14 @@ func run(args []string) error {
 	defer s.Close()
 
 	a := &api{led: s, idx: map[string]*entry{}}
+	gw := newPool(cfg)
+	defer gw.Close()
 	if *demo {
 		log.Println("WARNING: --demo-actors holds user private keys in this process; demo use only, never production")
-		a.tx = newTxRunner(cfg)
+		a.tx = poolTx(gw)
+	}
+	if err := attachPortal(a, *stateRoot, gw, ipfs.Kubo{API: *ipfsAPI}, ts, pc); err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -112,30 +133,43 @@ func (a *api) follow(ctx context.Context, s *fabric.Session) {
 	}
 }
 
-const maxSessions = 32 // identities are validated and must be enrolled, so this is a backstop
-
-// newTxRunner returns a submitter that opens (and caches) one gateway session per "org/user".
-func newTxRunner(base fabric.Config) func(user, fn string, args []string) ([]byte, error) {
-	var mu sync.Mutex
-	sessions := map[string]*fabric.Session{}
-	return func(user, fn string, args []string) ([]byte, error) {
-		mu.Lock()
-		s, ok := sessions[user]
-		if !ok && len(sessions) >= maxSessions {
-			mu.Unlock()
-			return nil, errors.New("too many demo sessions")
-		}
-		if !ok {
-			cfg := base
-			cfg.User = user
-			var err error
-			if s, err = fabric.ConnectConfig(cfg); err != nil {
-				mu.Unlock()
-				return nil, err
-			}
-			sessions[user] = s
-		}
-		mu.Unlock()
-		return s.Submit(fn, args...)
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
 	}
+	return def
+}
+
+func defStr(p *string, def string) {
+	if *p == "" {
+		*p = def
+	}
+}
+
+// poolTx adapts the pool to the --demo-actors submitter.
+func poolTx(g gateway) func(user, fn string, args []string) ([]byte, error) {
+	return func(user, fn string, args []string) ([]byte, error) {
+		r, err := g.Submit(user, fn, args...)
+		return r.Payload, err
+	}
+}
+
+// attachPortal opens the state directory and wires the client portal. Without a state directory only the public
+// pages are served; any other state error (wrong mode, wrong owner) aborts so secrets never sit in a loose directory.
+func attachPortal(a *api, root string, gw gateway, ipfsStore store, ts timescale, pc portalConfig) error {
+	st, err := openState(root)
+	if errors.Is(err, os.ErrNotExist) {
+		log.Printf("portal disabled: no state dir at %s (run scripts/showcase.sh start)", root)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	p, err := newPortal(st, a, time.Now)
+	if err != nil {
+		return err
+	}
+	p.gw, p.ipfs, p.ts, p.cfg = gw, ipfsStore, ts, pc
+	a.web = p
+	return nil
 }

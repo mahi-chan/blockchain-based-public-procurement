@@ -29,10 +29,17 @@ type portal struct {
 	st    *stateDir
 	accts *accountStore
 	sess  *sessionStore
+	gw    gateway
+	ipfs  store
 	api   *api
+	ts    timescale
+	cfg   portalConfig
 	now   func() time.Time
 	tmpl  *template.Template
 }
+
+// portalConfig carries the oracle settings later tasks use (bank approvals).
+type portalConfig struct{ BankURL, BankCA, OracleCert, OracleKey string }
 
 func isNotExist(err error) bool { return errors.Is(err, os.ErrNotExist) }
 
