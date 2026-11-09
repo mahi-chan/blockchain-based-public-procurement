@@ -264,11 +264,13 @@ func TestBidReadsConfidentialBeforeOpening(t *testing.T) {
 	e.fail2(e.cc.GetBid(e.anyone(t0), "T1", "B1"))
 	e.fail2(e.cc.GetBid(public(), "T1", "B1"))
 	e.fail2(e.cc.GetBid(e.ctx(t0, RolePEOfficial, peMSP, "pe1", ""), "T1", "B1"))
+	e.fail2(e.cc.GetBid(e.tec(t0), "T1", "B1"))                                     // PE roles never see identities early
+	e.fail2(e.cc.GetBid(e.ctx(t0, RoleTOCMember, peMSP, "toc-pe", ""), "T1", "B1")) // not even the PE's own TOC members
 	if b, err := e.cc.GetBid(e.bidder(t0, "B1"), "T1", "B1"); err != nil || b.BidderID != "B1" {
 		t.Fatalf("a bidder must read its own bid: %v", err)
 	}
 	for name, ctx := range map[string]*fakeCtx{
-		"toc": e.toc(t0, 1), "panel": e.panel(t0), "bank": e.bank(t0), "tec": e.tec(t0),
+		"toc": e.toc(t0, 1), "panel": e.panel(t0), "bank": e.bank(t0),
 		"cag": e.ctx(t0, "", MSPCAG, "auditor", ""), "acc": e.ctx(t0, "", MSPACC, "auditor", ""),
 	} {
 		if b, err := e.cc.GetBid(ctx, "T1", "B1"); err != nil || b.BidderID != "B1" {
@@ -426,5 +428,101 @@ func TestUpdateBidderCert(t *testing.T) {
 	b, err := loadBidder(e.stub, "B1")
 	if err != nil || len(b.CertHistory) != 1 || b.CertHistory[0].OldFingerprint != hx("cert-B1") || b.CertHistory[0].At != t0+1 || b.CertHistory[0].By != "reg1" || b.CertHistory[0].ReasonHash != why {
 		t.Fatalf("history %+v %v", b, err)
+	}
+}
+
+// D2: events emitted before OPENED carry no bidder identity.
+func TestEarlyEventsDoNotNameTheBidder(t *testing.T) {
+	e := newEnv(t)
+	e.register("B1")
+	e.publish("T1", 1)
+	e.bid("T1", "B1", 900000)
+	if strings.Contains(string(e.stub.eventData), "B1") {
+		t.Fatalf("BidCommitted names the bidder: %s", e.stub.eventData)
+	}
+	e.secure("T1", "B1")
+	if strings.Contains(string(e.stub.eventData), "B1") {
+		t.Fatalf("BidSecurityRecorded names the bidder: %s", e.stub.eventData)
+	}
+	e.ok(e.cc.WithdrawBid(e.bidder(t0+day, "B1"), "T1"))
+	if strings.Contains(string(e.stub.eventData), "B1") {
+		t.Fatalf("BidWithdrawn names the bidder: %s", e.stub.eventData)
+	}
+}
+
+// every bidder entry point checks the certificate
+func TestAllBidderPathsCheckCertificate(t *testing.T) {
+	e := newEnv(t)
+	e.toEvaluated("T1", []int64{900000})
+	e.ok(e.cc.ApproveAward(e.hope(openAt()+2), "T1"))
+	bad := func(ts int64) *fakeCtx { x := e.bidder(ts, "B1"); x.id.certRaw = "stolen"; return x }
+	e.fail(e.cc.FileComplaint(bad(openAt()+3), "T1", "C1", hx("g")), "fingerprint")
+	e.fail(e.cc.WithdrawBid(bad(t0+day), "T1"), "fingerprint")
+	e.ok(e.cc.FileComplaint(e.bidder(openAt()+3, "B1"), "T1", "C1", hx("g")))
+}
+
+// UpdateBidderCert takeover protections.
+func TestUpdateBidderCertGuards(t *testing.T) {
+	e := newEnv(t)
+	e.register("B1")
+	why := hx("why")
+	key := mustKey(e, objBidder, "B1")
+	ep, err := statebased.NewStateEP(e.stub.valParams[key])
+	if err != nil || len(ep.ListOrgs()) != 2 || !inList(ep.ListOrgs(), MSPBPPA) || !inList(ep.ListOrgs(), MSPCAG) {
+		t.Fatalf("BIDDER key policy: %v %v", ep, err)
+	}
+	e.fail(e.cc.UpdateBidderCert(e.registrar(t0), "B1", hx("cert-B1"), why), "current")
+	e.publish("T1", 1)
+	e.bid("T1", "B1", 900000)
+	e.fail(e.cc.UpdateBidderCert(e.registrar(t0), "B1", hx("new"), why), "COMMITTED")
+	e.ok(e.cc.WithdrawBid(e.bidder(t0+day, "B1"), "T1"))
+	e.ok(e.cc.UpdateBidderCert(e.registrar(t0+day), "B1", hx("new"), why))
+	delete(e.stub.valParams, key)
+	e.ok(e.cc.UpdateBidderCert(e.registrar(t0+day), "B1", hx("newer"), why))
+	if _, ok := e.stub.valParams[key]; !ok {
+		t.Fatal("policy not (re)set on update")
+	}
+}
+
+func TestRegisterBidderFingerprintMustBeHex64(t *testing.T) {
+	e := newEnv(t)
+	e.fail(e.cc.RegisterBidder(e.registrar(t0), "B1", hx("r"), "not-hex"), "certFingerprint")
+}
+
+// ExpireTender must not kill a re-evaluation after an upheld complaint.
+func TestExpireTenderSparesReevaluation(t *testing.T) {
+	e := newEnv(t)
+	e.toEvaluated("T1", []int64{900000, 950000})
+	evalT := openAt() + 2
+	e.ok(e.cc.ApproveAward(e.hope(evalT), "T1"))
+	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B1"), "T1", "C1", hx("g")))
+	upheldAt := openingOf() + TenderExpiry + SkewGrace + 10
+	e.ok(e.cc.ResolveComplaint(e.panel(upheldAt), "T1", "C1", DecisionUpheld, hx("d")))
+	e.fail(e.cc.ExpireTender(e.anyone(upheldAt+1), "T1"), "not stuck")
+	e.ok(e.cc.ExpireTender(e.anyone(upheldAt+TenderExpiry+SkewGrace), "T1"))
+}
+
+// a tender expired before it was opened keeps its bidders confidential
+func TestExpiredUnopenedTenderStaysRedacted(t *testing.T) {
+	e := newEnv(t)
+	e.register("B1")
+	e.publish("T1", 1)
+	e.bid("T1", "B1", 900000)
+	e.ok(e.cc.ExpireTender(e.anyone(openingOf()+TenderExpiry+SkewGrace), "T1"))
+	e.fail2(e.cc.GetBid(e.anyone(t0), "T1", "B1"))
+	l, err := e.cc.ListBids(e.anyone(t0), "T1")
+	e.okQ(err)
+	if len(l) != 1 || l[0].BidderID != "" {
+		t.Fatalf("%+v", l)
+	}
+}
+
+// a failed evaluation needs no milestone schedule
+func TestFailedEvaluationNeedsNoSchedule(t *testing.T) {
+	e := newEnv(t)
+	e.toOpened("T1", []int64{900000}) // B1 never reveals
+	e.ok(e.cc.FinalizeEvaluation(e.tec(openingOf()+RevealWindow+SkewGrace), "T1", estimate, e.estSalt(), nil, nil))
+	if e.tender("T1").Status != StFailed {
+		t.Fatal("not failed")
 	}
 }

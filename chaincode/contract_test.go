@@ -407,7 +407,7 @@ func TestBidReplaceWithdrawAndSecurity(t *testing.T) {
 	}
 	// withdraw
 	e.fail(e.cc.WithdrawBid(e.bidder(closingOf(), "B1"), "T1"), "closed")
-	e.fail(e.cc.WithdrawBid(e.bidder(t0+day, "B2"), "T1"), "not found")
+	e.fail(e.cc.WithdrawBid(e.bidder(t0+day, "B2"), "T1"), "not registered")
 	e.ok(e.cc.WithdrawBid(e.bidder(t0+3*day, "B1"), "T1"))
 	e.fail(e.cc.WithdrawBid(e.bidder(t0+3*day, "B1"), "T1"), "COMMITTED")
 	// a withdrawn bid is excluded from the seal

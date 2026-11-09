@@ -277,6 +277,7 @@ func requireTOCMember(ctx ctxI, t *Tender) (*actor, error) {
 }
 
 // requireBidder returns the caller's bidderId (role BIDDER with a bidderId attribute).
+// The certificate must match the fingerprint registered for the bidderId: every bidder entry point goes through here.
 func requireBidder(ctx ctxI) (*actor, error) {
 	// bidders are enrolled by BPPA's CA
 	a, err := requireRole(ctx, RoleBidder, MSPBPPA)
@@ -285,6 +286,13 @@ func requireBidder(ctx ctxI) (*actor, error) {
 	}
 	if a.BidderID == "" {
 		return nil, fmt.Errorf("BIDDER certificate has no bidderId attribute")
+	}
+	bd, err := loadBidder(ctx.GetStub(), a.BidderID)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireCert(ctx, bd); err != nil {
+		return nil, err
 	}
 	return a, nil
 }
@@ -565,8 +573,8 @@ func (c *ProcureContract) RegisterBidder(ctx contractapi.TransactionContextInter
 	if err := checkHex64("regNoHash", regNoHash); err != nil {
 		return err
 	}
-	if certFingerprint == "" || len(certFingerprint) > 256 {
-		return fmt.Errorf("certFingerprint must be 1-256 characters")
+	if err := checkHex64("certFingerprint", certFingerprint); err != nil {
+		return err
 	}
 	stub := ctx.GetStub()
 	var existing Bidder
@@ -581,6 +589,9 @@ func (c *ProcureContract) RegisterBidder(ctx contractapi.TransactionContextInter
 	}
 	b := Bidder{DocType: objBidder, BidderID: bidderID, RegNoHash: regNoHash, CertFingerprint: certFingerprint, Status: BrActive, RegisteredAt: ts}
 	if err := putObj(stub, b, objBidder, bidderID); err != nil {
+		return err
+	}
+	if err := setOrgsPolicy(stub, objBidder, []string{bidderID}, MSPBPPA, MSPCAG); err != nil {
 		return err
 	}
 	return emit(ctx, EvtBidderRegistered, map[string]any{"bidderID": bidderID})
@@ -609,9 +620,36 @@ func (c *ProcureContract) UpdateBidderCert(ctx contractapi.TransactionContextInt
 	if err != nil {
 		return err
 	}
+	if strings.EqualFold(newCertFingerprint, b.CertFingerprint) {
+		return fmt.Errorf("newCertFingerprint equals the current fingerprint")
+	}
+	// A registrar must not swap the certificate under a live sealed bid (it could then reveal or withdraw it).
+	err = scan(stub, objBid, nil, func(raw []byte) error {
+		var bid Bid
+		if err := json.Unmarshal(raw, &bid); err != nil {
+			return err
+		}
+		if bid.BidderID != bidderID || bid.Status != BsCommitted {
+			return nil
+		}
+		t, err := loadTender(stub, bid.TenderID)
+		if err != nil {
+			return err
+		}
+		if t.Status == StPublished || t.Status == StClosed {
+			return fmt.Errorf("bidder %s has a COMMITTED bid on tender %s (%s): wait for opening or withdraw the bid first", bidderID, bid.TenderID, t.Status)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
 	b.CertHistory = append(b.CertHistory, CertChange{OldFingerprint: b.CertFingerprint, NewFingerprint: newCertFingerprint, At: ts, By: a.ID, ReasonHash: reasonHash})
 	b.CertFingerprint = newCertFingerprint
 	if err := putObj(stub, b, objBidder, bidderID); err != nil {
+		return err
+	}
+	if err := setOrgsPolicy(stub, objBidder, []string{bidderID}, MSPBPPA, MSPCAG); err != nil {
 		return err
 	}
 	return emit(ctx, EvtBidderCertUpdated, map[string]any{"bidderID": bidderID, "newCertFingerprint": newCertFingerprint})
@@ -837,9 +875,6 @@ func (c *ProcureContract) SubmitBid(ctx contractapi.TransactionContextInterface,
 	if err != nil {
 		return err
 	}
-	if err := requireCert(ctx, bidder); err != nil {
-		return err
-	}
 	if debarredAt(bidder, ts) {
 		return fmt.Errorf("bidder %s is debarred until %d", a.BidderID, bidder.DebarredUntil)
 	}
@@ -881,7 +916,7 @@ func (c *ProcureContract) SubmitBid(ctx contractapi.TransactionContextInterface,
 	if err := saveBid(stub, &b); err != nil {
 		return err
 	}
-	return emit(ctx, EvtBidCommitted, map[string]any{"tenderID": tenderID, "bidderID": a.BidderID, "commitment": commitment})
+	return emit(ctx, EvtBidCommitted, map[string]any{"tenderID": tenderID, "commitment": commitment})
 }
 
 // RegisterOpeningKey (R1b) anchors the SHA-256 of the tender's opening public key on the ledger.
@@ -982,7 +1017,7 @@ func (c *ProcureContract) RecordBidSecurity(ctx contractapi.TransactionContextIn
 	if err := saveBid(stub, b); err != nil {
 		return err
 	}
-	return emit(ctx, EvtBidSecurityRecorded, map[string]any{"tenderID": tenderID, "bidderID": bidderID, "guaranteeRef": guaranteeRef})
+	return emit(ctx, EvtBidSecurityRecorded, map[string]any{"tenderID": tenderID, "commitment": b.Commitment})
 }
 
 // WithdrawBid (R5) withdraws the caller's bid before closing. Caller: the bidder.
@@ -1014,7 +1049,7 @@ func (c *ProcureContract) WithdrawBid(ctx contractapi.TransactionContextInterfac
 	if err := saveBid(stub, b); err != nil {
 		return err
 	}
-	return emit(ctx, EvtBidWithdrawn, map[string]any{"tenderID": tenderID, "bidderID": a.BidderID})
+	return emit(ctx, EvtBidWithdrawn, map[string]any{"tenderID": tenderID, "commitment": b.Commitment})
 }
 
 // ---------------------------------------------------------------------------
@@ -1205,7 +1240,7 @@ func (c *ProcureContract) RevealBid(ctx contractapi.TransactionContextInterface,
 // FinalizeEvaluation (R9) picks the lowest responsive bid. Caller: TEC_CHAIR of the tender's PEMSP.
 // Tie-break on equal price: earliest SubmittedAt, then lexicographic bidderID.
 // milestoneAmounts is the payment schedule (one amount per milestone, 1..MaxMilestones entries) stored on
-// the AWARD key; when there is a winner the amounts must add up to the winning price.
+// the AWARD key; it is required only when there is a winner, and must then add up to the winning price.
 func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextInterface, tenderID string, officialEstimate int64, estimateSalt string, nonResponsive []string, milestoneAmounts []int64) error {
 	stub := ctx.GetStub()
 	t, err := loadTender(stub, tenderID)
@@ -1232,16 +1267,7 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 			return err
 		}
 	}
-	if len(milestoneAmounts) < 1 || len(milestoneAmounts) > MaxMilestones {
-		return fmt.Errorf("milestoneAmounts must list 1-%d amounts", MaxMilestones)
-	}
-	var schedSum int64
-	for _, m := range milestoneAmounts {
-		if err := checkAmount("milestone amount", m); err != nil {
-			return err
-		}
-		schedSum += m // at most MaxMilestones * MaxAmount: no overflow
-	}
+
 	ts, err := now(ctx)
 	if err != nil {
 		return err
@@ -1265,7 +1291,7 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 	if err != nil {
 		return err
 	}
-	award := &Award{TenderID: tenderID, Cycle: prev.Cycle + 1, OfficialEstimate: officialEstimate, NonResponsive: nr, Milestones: append([]int64(nil), milestoneAmounts...)}
+	award := &Award{TenderID: tenderID, Cycle: prev.Cycle + 1, OfficialEstimate: officialEstimate, NonResponsive: nr}
 	for i := range bids {
 		b := &bids[i]
 		if b.Status == BsCommitted {
@@ -1321,9 +1347,21 @@ func (c *ProcureContract) FinalizeEvaluation(ctx contractapi.TransactionContextI
 			maxP = b.Price
 		}
 	}
+	// the schedule is needed only when there is a winner
+	if len(milestoneAmounts) < 1 || len(milestoneAmounts) > MaxMilestones {
+		return fmt.Errorf("milestoneAmounts must list 1-%d amounts", MaxMilestones)
+	}
+	var schedSum int64
+	for _, m := range milestoneAmounts {
+		if err := checkAmount("milestone amount", m); err != nil {
+			return err
+		}
+		schedSum += m // at most MaxMilestones * MaxAmount: no overflow
+	}
 	if schedSum != win.Price {
 		return fmt.Errorf("milestone amounts add up to %d but the winning price is %d", schedSum, win.Price)
 	}
+	award.Milestones = append([]int64(nil), milestoneAmounts...)
 	award.WinnerBidderID, award.WinningPrice, award.Status = win.BidderID, win.Price, StEvaluated
 	// integer-only percentage checks (prices and estimate are bounded by MaxAmount)
 	if win.Price*100 < officialEstimate*(100-AbnormallyLowPct) {
@@ -1785,8 +1823,19 @@ func (c *ProcureContract) ExpireTender(ctx contractapi.TransactionContextInterfa
 	if err != nil {
 		return err
 	}
-	if ts < t.OpeningAt+TenderExpiry+SkewGrace {
-		return fmt.Errorf("tender %s is not stuck yet: it may expire %d seconds after openingAt (plus the %d s clock-skew grace)", tenderID, TenderExpiry, SkewGrace)
+	// last progress: openingAt, or the latest complaint decision (an UPHELD one re-opens evaluation)
+	progress := t.OpeningAt
+	cps, err := listComplaints(stub, tenderID)
+	if err != nil {
+		return err
+	}
+	for _, cp := range cps {
+		if cp.ResolvedAt > progress {
+			progress = cp.ResolvedAt
+		}
+	}
+	if ts < progress+TenderExpiry+SkewGrace {
+		return fmt.Errorf("tender %s is not stuck yet: it may expire %d seconds after openingAt or the last complaint decision (plus the %d s clock-skew grace)", tenderID, TenderExpiry, SkewGrace)
 	}
 	if err := putObj(stub, Expiry{DocType: objExpiry, TenderID: tenderID, FromStatus: t.Status, ExpiredAt: ts}, objExpiry, tenderID); err != nil {
 		return err
@@ -1838,10 +1887,20 @@ func (c *ProcureContract) GetTender(ctx contractapi.TransactionContextInterface,
 }
 
 // bidderVisibility reports whether the caller may see bidder identities of the tender. While it is
-// PUBLISHED or CLOSED only TOC members, the TEC chair of the PE, the review panel, the bank oracle and
-// the CAG/ACC/BCC orgs may; from OPENED on everyone may (the identities are then public).
+// PUBLISHED or CLOSED (or expired before opening) only BPPA TOC members, the review panel, the bank oracle
+// and the CAG/ACC/BCC orgs may; no role of the PE's MSP may; from OPENED on everyone may (the identities are then public).
 func bidderVisibility(ctx ctxI, t *Tender) (bool, error) {
-	if t.Status != StPublished && t.Status != StClosed {
+	hidden := t.Status == StPublished || t.Status == StClosed
+	if t.Status == StFailed {
+		// expired before it was ever opened: still confidential
+		var x Expiry
+		found, err := getObj(ctx.GetStub(), &x, objExpiry, t.TenderID)
+		if err != nil {
+			return false, err
+		}
+		hidden = found && x.FromStatus != StOpened
+	}
+	if !hidden {
 		return true, nil
 	}
 	a, err := getActor(ctx)
@@ -1851,9 +1910,7 @@ func bidderVisibility(ctx ctxI, t *Tender) (bool, error) {
 	switch {
 	case a.MSP == MSPCAG || a.MSP == MSPACC || a.MSP == MSPBCC:
 		return true, nil
-	case a.Role == RoleTOCMember && isTOCMSP(t, a.MSP):
-		return true, nil
-	case a.Role == RoleTECChair && a.MSP == t.PEMSP:
+	case a.Role == RoleTOCMember && a.MSP == MSPBPPA: // never a PE role: the PE must not learn bidders early
 		return true, nil
 	case a.Role == RoleReviewPanel && a.MSP == MSPBPPA:
 		return true, nil
