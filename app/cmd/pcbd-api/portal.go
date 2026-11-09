@@ -34,6 +34,7 @@ type portal struct {
 	api    *api
 	ts     timescale
 	health healthProbe
+	bank   bankAPI
 	sleep  func(time.Duration)
 	cfg    portalConfig
 	now    func() time.Time

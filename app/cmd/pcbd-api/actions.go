@@ -26,6 +26,10 @@ const (
 
 // classify sorts an error into a chaincode refusal (user-visible text) or an outage (generic text).
 func classify(err error) (string, errKind) {
+	var br *bankRefusal
+	if errors.As(err, &br) {
+		return br.Msg, errChaincode
+	}
 	var cf *fabric.CommitFailure
 	if errors.As(err, &cf) {
 		return fabric.ErrorMessage(err), errChaincode

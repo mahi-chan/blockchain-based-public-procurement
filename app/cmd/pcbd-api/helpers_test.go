@@ -36,7 +36,7 @@ type fakeGW struct {
 }
 
 func newFakeGW() *fakeGW {
-	return &fakeGW{data: map[string]string{}, errs: map[string]error{}, attrs: map[string]string{"bppa/bidder1|bidderId": "B001", "bppa/bidder2|bidderId": "B002"}}
+	return &fakeGW{data: map[string]string{}, errs: map[string]error{}, attrs: map[string]string{"bppa/bidder1|bidderId": "B001", "bppa/bidder2|bidderId": "B002", "bppa/bidder3|bidderId": "B003", "bppa/bidder4|bidderId": "B004", "bppa/bidder5|bidderId": "B005"}}
 }
 
 func gwKey(identity, fn string, args []string) string {
@@ -140,7 +140,7 @@ func newTestPortal(t *testing.T) (*portal, *fakeGW, map[string]string) {
 		pw[k] = v
 	}
 	gw := newFakeGW()
-	p.gw, p.ipfs, p.ts = gw, newMemStore(), timescales["showcase"]
+	p.gw, p.ipfs, p.ts, p.bank = gw, newMemStore(), timescales["showcase"], &fakeBank{}
 	return p, gw, pw
 }
 
@@ -253,3 +253,32 @@ func (p *portal) act(t *testing.T, identity, path string, v url.Values) *httptes
 	tok := csrfOf(t, getAs(t, p.handler(), "/inbox", c).Body.String())
 	return postForm(t, p.handler(), path, c, tok, v)
 }
+
+// fakeBank records guarantee and performance requests.
+type fakeBank struct {
+	mu    sync.Mutex
+	calls []string
+	err   error
+}
+
+func (f *fakeBank) Guarantee(tender, bidder string, amount, validUntil int64) (bankReceipt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return bankReceipt{}, f.err
+	}
+	f.calls = append(f.calls, fmt.Sprintf("G|%s|%s|%d|%d", tender, bidder, amount, validUntil))
+	return bankReceipt{Ref: "BG-1", ChainRef: "chain-BG-1", TxStatus: "VALID"}, nil
+}
+
+func (f *fakeBank) Performance(tender string, amount int64) (bankReceipt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return bankReceipt{}, f.err
+	}
+	f.calls = append(f.calls, fmt.Sprintf("P|%s|%d", tender, amount))
+	return bankReceipt{Ref: "PS-1", ChainRef: "chain-PS-1", TxStatus: "VALID"}, nil
+}
+
+var _ bankAPI = (*fakeBank)(nil)

@@ -59,11 +59,16 @@ func (s *stateDir) rel(rel string) (string, error) { return s.path(strings.Split
 
 // writeJSON stores v at rel ("a/b.json", each element validated) atomically with mode 0600; parents get 0700.
 func (s *stateDir) writeJSON(rel string, v any) error {
-	p, err := s.rel(rel)
+	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	b, err := json.Marshal(v)
+	return s.writeFile(rel, b)
+}
+
+// writeFile is writeJSON for raw bytes (for example a complaint's grounds text).
+func (s *stateDir) writeFile(rel string, b []byte) error {
+	p, err := s.rel(rel)
 	if err != nil {
 		return err
 	}
