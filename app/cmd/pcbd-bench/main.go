@@ -159,7 +159,7 @@ func runBench(connect connector, tenders []string, mode string, workers int, dur
 }
 
 func writeCSV(path string, samples []sample) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- operator-chosen --out results file, written 0600
 	if err != nil {
 		return err
 	}
