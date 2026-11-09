@@ -3,7 +3,7 @@
 # FAIL <name> and exits non-zero on any FAIL. Needs a network deployed with './network.sh deploy demo' (1 day = 5 s;
 # override with SMOKE_DAY if the image was built with another time scale).
 # It checks, on real peers, that key-level endorsement policies are enforced:
-#   TENDER key: an amendment needs the PE's AND BPPA's peers (sbe-reject / sbe-reject-no-bppa / sbe-accept)
+#   TENDER key: an amendment needs the PE's AND BPPA's AND CAG's peers (sbe-reject / sbe-reject-no-bppa / sbe-accept)
 #   AWARD key:  an evaluation needs PE AND BPPA AND (CAG OR ACC) (award-reject / award-accept)
 # Every run uses fresh IDs (SMOKE-<epoch>, BS<epoch>), so it can be repeated.
 set -euo pipefail
@@ -15,6 +15,7 @@ check_fabric_bins peer
 need_tools
 cert_expiry_check # warn < 30 days, fail on an expired certificate
 D="${SMOKE_DAY:-5}"
+GRACE="${SMOKE_GRACE:-2}" # clock-skew grace of the demotime chaincode (SkewGrace); state-advancing calls wait this long past a deadline
 RUN=$(date +%s)
 T="SMOKE-$RUN"
 BIDDER="BS$RUN"
@@ -33,9 +34,26 @@ invoke() {
   for e in ${ends//,/ }; do
     peers+=(--peerAddresses "localhost:${PEER_PORT[$e]}" --tlsRootCertFiles "$ORG_DIR/peerOrganizations/$(orgDomain "$e")/peers/$(peerHost "$e")/tls/ca.crt")
   done
-  # "committed with status (...)" is an INFO log line
+  # "committed with status (...)" is an INFO log line.
+  # BPPA's plain clients (registrar, bidders) cannot read blocks (D2: event/FilteredBlock is on Readers), so the CLI
+  # cannot wait for their commit event: submit without waiting, then poll the BPPA admin's view until the height grows.
+  if [ "$org" = bppa ] && [ -n "$user" ]; then
+    local h0 out i
+    h0=$(chain_height)
+    out=$(FABRIC_LOGGING_SPEC=info peer chaincode invoke "${ORDERER_ARGS[@]}" -C "$CHANNEL" -n "$CC_NAME" "${peers[@]}" \
+      -c "$(ctor "$@")" 2>&1 || true)
+    if printf '%s' "$out" | grep -q 'Chaincode invoke successful'; then
+      for ((i = 0; i < 60; i++)); do [ "$(chain_height)" -gt "$h0" ] && break; sleep 1; done
+    fi
+    printf '%s\n' "$out"
+    return 0
+  fi
   FABRIC_LOGGING_SPEC=info peer chaincode invoke "${ORDERER_ARGS[@]}" -C "$CHANNEL" -n "$CC_NAME" "${peers[@]}" --waitForEvent --waitForEventTimeout 90s \
     -c "$(ctor "$@")" 2>&1 || true
+}
+# block height as seen by the BPPA admin (0 when unreadable)
+chain_height() {
+  (setPeerEnv bppa && peer channel getinfo -c "$CHANNEL" 2>/dev/null | grep -o '"height":[0-9]*' | head -n1 | cut -d: -f2) || echo 0
 }
 query() { # query <org> <user> <function> <args...>
   local org=$1 user=$2
@@ -63,7 +81,12 @@ wait_sync() {
   done
   fail peers-in-sync "block heights still differ after 60 s: ${hs[*]}"
 }
-valid() { expect "$1" "$2" "committed with status (VALID)"; wait_sync; }
+# BPPA-client invokes are not waited on by the CLI (see invoke), so "invoke successful" is their endorsement proof; a
+# later step that depends on the transaction fails if it was invalidated at commit.
+valid() {
+  if ! printf '%s' "$2" | grep -qF "committed with status" && printf '%s' "$2" | grep -qF "Chaincode invoke successful"; then pass "$1"; else expect "$1" "$2" "committed with status (VALID)"; fi
+  wait_sync
+}
 
 cert=$(userMSP bppa bidder1)/signcerts/cert.pem
 fp=$(openssl x509 -in "$cert" -outform DER | sha256sum | cut -c1-64)
@@ -80,6 +103,9 @@ expect wrong-role "$(invoke bppa bidder1 bppa,bcc RegisterBidder B999 "$(sha REG
 # bppa/bidder1 (bidderId B001) bids below; register B001 once (an "already registered" error on a re-run is fine)
 invoke bppa registrar1 bppa,bcc RegisterBidder B001 "$(sha REG-B001)" "$fp" >/dev/null
 wait_sync
+# the PE must be on the BPPA allow-list (idempotent; endorsed by BPPA+CAG+BCC so it also works on a re-run)
+invoke bppa registrar1 bppa,cag,bcc RegisterProcuringEntity LGEDMSP >/dev/null
+wait_sync
 # 3 (new keys: chaincode-level policy BPPA AND BCC)
 valid publish "$(invoke lged pe1 bppa,bcc PublishTender "$T" "Smoke road" RFQ "$(sha "doc-$T")" "$est" 10000 1 "$closing" "$opening")"
 # 4
@@ -89,14 +115,14 @@ bidsalt=$(sha "bid-salt-$RUN")
 bidcommit=$(printf 'PCBD-BID-v1|%s|%s|%s|%s' "$T" B001 900000 "$bidsalt" | sha256sum | cut -c1-64)
 valid register-opening-key "$(invoke bppa registrar1 bppa,bcc RegisterOpeningKey "$T" "$(sha "key-$T")")"
 valid submit-bid "$(invoke bppa bidder1 bppa,bcc SubmitBid "$T" "$bidcommit" "ipfs://smoke/$T")"
-# 5 (TENDER key policy: PE AND BPPA; BPPA+BCC alone must be rejected by the real peers at commit time)
+# 5 (TENDER key policy: PE AND BPPA AND CAG; BPPA+BCC alone must be rejected by the real peers at commit time)
 newclose=$((closing + 2 * D))
 expect sbe-reject "$(invoke lged pe1 bppa,bcc AmendTender "$T" "$(sha "doc2-$T")" "$newclose" "$(sha "reason-$T")")" "ENDORSEMENT_POLICY_FAILURE"
 wait_sync
 expect sbe-reject-no-bppa "$(invoke lged pe1 lged,bcc AmendTender "$T" "$(sha "doc2-$T")" "$newclose" "$(sha "reason-$T")")" "ENDORSEMENT_POLICY_FAILURE"
 wait_sync
 # 6
-valid sbe-accept "$(invoke lged pe1 lged,bppa,bcc AmendTender "$T" "$(sha "doc2-$T")" "$newclose" "$(sha "reason-$T")")"
+valid sbe-accept "$(invoke lged pe1 lged,bppa,cag,bcc AmendTender "$T" "$(sha "doc2-$T")" "$newclose" "$(sha "reason-$T")")"
 q=$(query civil public GetTender "$T")
 if [ "$(jq -r .version <<<"$q" 2>/dev/null)" = 2 ]; then pass sbe-version-2; else fail sbe-version-2 "$q"; fi
 
@@ -104,17 +130,19 @@ if [ "$(jq -r .version <<<"$q" 2>/dev/null)" = 2 ]; then pass sbe-version-2; els
 # responsive bid, fails the tender and writes AWARD plus a FLAG (PE AND BPPA AND (CAG OR ACC), and BCC for the flag).
 wait_past() { while [ "$(date +%s)" -le "$1" ]; do sleep 1; done; }
 wait_past "$newclose"
-valid close "$(invoke civil public lged,bppa,bcc CloseTender "$T")"
-wait_past "$((newclose + D))"
-for m in lged:toc1 lged:toc2 cag:toc-cag; do
-  valid "approve-opening-${m#*:}" "$(invoke "${m%%:*}" "${m#*:}" lged,bppa ApproveOpening "$T")"
+wait_past "$((newclose + GRACE))"
+valid close "$(invoke civil public lged,bppa,cag,bcc CloseTender "$T")"
+wait_past "$((newclose + D + GRACE))"
+# opening quorum: three distinct MSPs (LGED = the PE, BPPA, CAG)
+for m in lged:toc1 bppa:toc-bppa cag:toc-cag; do
+  valid "approve-opening-${m#*:}" "$(invoke "${m%%:*}" "${m#*:}" lged,bppa,cag ApproveOpening "$T")"
 done
 q=$(query civil public GetTender "$T")
 if [ "$(jq -r .status <<<"$q" 2>/dev/null)" = OPENED ]; then pass opened; else fail opened "$q"; fi
 valid reveal-bid "$(invoke bppa bidder1 bppa,bcc RevealBid "$T" B001 900000 "$bidsalt")"
-expect award-reject "$(invoke lged tec1 lged,bppa,bcc FinalizeEvaluation "$T" 1000000 "$salt" '[]')" "ENDORSEMENT_POLICY_FAILURE"
+expect award-reject "$(invoke lged tec1 lged,bppa,bcc FinalizeEvaluation "$T" 1000000 "$salt" '[]' '[900000]')" "ENDORSEMENT_POLICY_FAILURE"
 wait_sync
-valid award-accept-cag "$(invoke lged tec1 lged,bppa,cag,bcc FinalizeEvaluation "$T" 1000000 "$salt" '[]')"
+valid award-accept-cag "$(invoke lged tec1 lged,bppa,cag,bcc FinalizeEvaluation "$T" 1000000 "$salt" '[]' '[900000]')"
 q=$(query civil public GetTender "$T")
 if [ "$(jq -r .status <<<"$q" 2>/dev/null)" = FAILED ] && [ "$(jq -r .winnerBidderID <<<"$q")" = "" ]; then pass award-written; else fail award-written "$q"; fi
 

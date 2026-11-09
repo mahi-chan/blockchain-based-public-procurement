@@ -312,9 +312,8 @@ Application: &ApplicationDefaults
       Rule: "AND('BPPAMSP.peer', 'CAGMSP.peer', 'ACCMSP.peer', OutOf(2, 'BCCMSP.peer', 'LGEDMSP.peer'))"
   # Resources a bidder (BPPAMSP client) needs stay on Writers; everything that exposes blocks follows Readers.
   ACLs:
-    # tx IDs and validation codes only (payloads stripped): lets a bidder's CLI/SDK wait for its own commit
     gateway/CommitStatus: /Channel/Application/Writers
-    event/FilteredBlock: /Channel/Application/Writers
+    event/FilteredBlock: /Channel/Application/Readers
     qscc/GetChainInfo: /Channel/Application/Readers
     qscc/GetBlockByNumber: /Channel/Application/Readers
     qscc/GetBlockByHash: /Channel/Application/Readers

@@ -116,7 +116,9 @@ peer client certificate (`organizations/ccaas-tls/<org>/`), and one package per 
 that org's container only. A peer operator therefore holds no key that works against another org's container.
 The package label is `procurechain_<version>_<demo|real>_<image id>`: the package ID changes whenever the code (image)
 changes, and `deploy` then commits sequence+1. The image is built once per source hash, so redeploying unchanged code
-keeps the sequence. A `demo` deploy is refused on a channel whose committed definition is a `real` build. There is no
+keeps the sequence. A `demo` deploy is refused if any approving org's package label says `real`; it also fails closed when an approval
+cannot be read. Definitions committed before the mode was put in the label are not detected (no `_real_` in the label).
+The chaincode itself refuses to start a demotime build unless `PCBD_ALLOW_DEMOTIME=1` (set by `deploy demo` only). There is no
 default image in `compose-cc.yaml`. The CCaaS CA keys are deleted after signing; the certificates last 3 years
 (`cert_expiry_check` warns 30 days ahead), then delete `organizations/ccaas-tls/` and redeploy.
 
@@ -124,10 +126,14 @@ default image in `compose-cc.yaml`. The CCaaS CA keys are deleted after signing;
 
 - Expiry: `deploy` and `smoke` scan every certificate under `organizations/`; they warn under 30 days and fail on an
   expired one. Users renew with `./network.sh reenroll [org/user]` (fabric-ca-client reenroll with the current
-  certificate; new key, same attributes). cryptogen node/TLS/Admin certificates (10 years) and the CCaaS certificates
+  certificate; new key, same attributes, checked before the MSP is swapped). Reenroll does NOT revoke the old
+  certificate (no revocation by design): it stays valid until it expires. For BIDDER users the command then calls
+  `UpdateBidderCert` as `bppa/registrar1` (the fingerprint is bound on chain); if that fails (chaincode not deployed,
+  or the bidder has a committed bid on an open tender) it prints the exact call a BPPA registrar must make. cryptogen node/TLS/Admin certificates (10 years) and the CCaaS certificates
   have no reenroll path: re-issue and restart the node.
 - Operations endpoints (`:9443`, not published) require a client certificate from the node's TLS CA (orderers: any
   orderer TLS CA); the compose healthchecks only test the port.
+- Memory: each CCaaS container is capped at 256m (`MEM_CC`, 6 x 256m); the CI profile lowers it to 128m.
 - Containers: `cap_drop: ALL` (peers, orderers, CAs keep only `DAC_OVERRIDE` to read the 0600 host-owned keys),
   `no-new-privileges`, read-only root filesystem with tmpfs `/tmp`; CouchDB keeps the five capabilities its entrypoint
   needs. Images are pinned `tag@sha256` in `versions.env`.
@@ -144,7 +150,7 @@ default image in `compose-cc.yaml`. The CCaaS CA keys are deleted after signing;
 
 BPPA's plain clients are the bidders, so BPPAMSP Readers are `peer` and `admin` only. That removes bidders from the
 channel Readers, which gate block delivery at the orderers and the qscc/event/ChaincodeEvents ACLs at the peers
-(`configtx.yaml`, `Application.ACLs`). Bidders keep Writers (propose, broadcast), `gateway/CommitStatus` and `event/FilteredBlock` (tx IDs and validation codes only, which `peer chaincode invoke --waitForEvent` needs).
+(`configtx.yaml`, `Application.ACLs`). Bidders keep Writers (propose, broadcast), and `gateway/CommitStatus` (the SDK/gateway way to wait for a commit). `event/FilteredBlock` stays on Readers (it would leak bid counts and timing), so the peer CLI cannot `--waitForEvent` as a BPPA client; `smoke.sh` polls the admin's block height for those invokes.
 `smoke` checks that `bppa/bidder1` is refused by both qscc and the orderer, and that the BPPA admin is not. The IBAS and
 bank oracles (FinanceMSP, BankOracleMSP) are unaffected. Residual: members of the other orgs (for example LGED, as
 PE) can still read blocks; hiding bid identities from them relies on the chaincode-side restrictions.

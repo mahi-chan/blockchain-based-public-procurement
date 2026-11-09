@@ -111,12 +111,12 @@ func TestAwardKeyPolicyIsPEAndBPPAAndCAGOrACC(t *testing.T) {
 		e.reveal("T1", b)
 	}
 	e.ok(e.evaluate("T1", nil))
-	e.ok(e.cc.ApproveAward(e.hope(openingOf()+2), "T1"))
+	e.ok(e.cc.ApproveAward(e.hope(openAt()+2), "T1"))
 	if again := e.policyEnvelope("AWARD", "T1"); !proto.Equal(again, spe) {
 		t.Fatal("award policy changed")
 	}
 	tp := e.policyEnvelope("TENDER", "T1")
-	if tp.Rule.GetNOutOf().N != 2 || !satisfied(t, tp, tp.Rule, orgs(peMSP, MSPBPPA)) || satisfied(t, tp, tp.Rule, orgs(peMSP, MSPCAG)) {
+	if tp.Rule.GetNOutOf().N != 3 || !satisfied(t, tp, tp.Rule, orgs(peMSP, MSPBPPA, MSPCAG)) || satisfied(t, tp, tp.Rule, orgs(peMSP, MSPBPPA)) || satisfied(t, tp, tp.Rule, orgs(peMSP, MSPCAG)) {
 		t.Fatalf("TENDER policy %v", tp.Rule)
 	}
 }
@@ -133,10 +133,10 @@ func TestAwardStageWritesAwardKeyNotTender(t *testing.T) {
 		do   func() error
 	}{
 		{"R9 FinalizeEvaluation", func() error { return e.evaluate("T1", nil) }},
-		{"R10 ApproveAward", func() error { return e.cc.ApproveAward(e.hope(openingOf()+2), "T1") }},
-		{"R13 FinalizeAward", func() error { return e.cc.FinalizeAward(e.anyone(openingOf()+2+StandstillPeriod), "T1") }},
+		{"R10 ApproveAward", func() error { return e.cc.ApproveAward(e.hope(openAt()+2), "T1") }},
+		{"R13 FinalizeAward", func() error { return e.cc.FinalizeAward(e.anyone(openAt()+2+StandstillPeriod+SkewGrace), "T1") }},
 		{"R14 RecordPerformanceSecurity", func() error {
-			return e.cc.RecordPerformanceSecurity(e.bank(openingOf()+3+StandstillPeriod), "T1", "PS", 1)
+			return e.cc.RecordPerformanceSecurity(e.bank(openAt()+3+StandstillPeriod), "T1", "PS", 1)
 		}},
 	}
 	prev := award0
@@ -161,7 +161,7 @@ func TestFailedEvaluationIsRecordedOnAwardKey(t *testing.T) {
 	e.toOpened("T1", []int64{900000})
 	tender0 := e.raw("TENDER", "T1")
 	// nobody revealed: after the reveal window evaluation fails the tender (no award)
-	e.ok(e.cc.FinalizeEvaluation(e.tec(openingOf()+RevealWindow+1), "T1", estimate, e.estSalt(), nil))
+	e.ok(e.fe(e.tec(openAt()+RevealWindow+1), "T1", estimate, e.estSalt(), nil))
 	if e.tender("T1").Status != StFailed {
 		t.Fatalf("status %s", e.tender("T1").Status)
 	}
@@ -173,7 +173,7 @@ func TestFailedEvaluationIsRecordedOnAwardKey(t *testing.T) {
 func TestComplaintKeyPolicyIsBPPAAndCAG(t *testing.T) {
 	e := newEnv(t)
 	e.toEvaluated("T1", []int64{900000, 950000})
-	evalT := openingOf() + 2
+	evalT := openAt() + 2
 	e.ok(e.cc.ApproveAward(e.hope(evalT), "T1"))
 	e.fail(e.cc.FileComplaint(e.bidder(evalT+1, "B2"), "T1", "C1", "bad"), "groundsHash")
 	key, _ := e.stub.CreateCompositeKey("COMPLAINT", []string{"T1", "C1"})
@@ -209,7 +209,7 @@ func TestComplaintKeyPolicyIsBPPAAndCAG(t *testing.T) {
 func TestComplaintsDoNotWriteTenderOrAward(t *testing.T) {
 	e := newEnv(t)
 	e.toEvaluated("T1", []int64{900000, 950000})
-	evalT := openingOf() + 2
+	evalT := openAt() + 2
 	e.ok(e.cc.ApproveAward(e.hope(evalT), "T1"))
 	tender0, award0 := e.raw("TENDER", "T1"), e.raw("AWARD", "T1")
 	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B2"), "T1", "C1", hx("g")))
@@ -236,7 +236,7 @@ func TestComplaintsDoNotWriteTenderOrAward(t *testing.T) {
 func TestUpheldReawardAndSecondComplaintCycle(t *testing.T) {
 	e := newEnv(t)
 	e.toEvaluated("T1", []int64{900000, 950000, 990000})
-	evalT := openingOf() + 2
+	evalT := openAt() + 2
 	e.ok(e.cc.ApproveAward(e.hope(evalT), "T1"))
 	if tn := e.tender("T1"); tn.Status != StAwardProposed || tn.WinnerBidderID != "B1" {
 		t.Fatalf("%+v", tn)
@@ -254,7 +254,7 @@ func TestUpheldReawardAndSecondComplaintCycle(t *testing.T) {
 	e.fail(e.cc.FinalizeAward(e.anyone(evalT+StandstillPeriod+9), "T1"), "AWARD_PROPOSED")
 	e.fail(e.cc.FileComplaint(e.bidder(evalT+3, "B3"), "T1", "C9", hx("g")), "AWARD_PROPOSED")
 	// re-evaluation excluding the previous winner re-awards
-	e.ok(e.cc.FinalizeEvaluation(e.tec(evalT+3), "T1", estimate, e.estSalt(), []string{"B1"}))
+	e.ok(e.fe(e.tec(evalT+3), "T1", estimate, e.estSalt(), []string{"B1"}))
 	if tn := e.tender("T1"); tn.Status != StEvaluated || tn.WinnerBidderID != "B2" || tn.OpenComplaints != 0 {
 		t.Fatalf("%+v", tn)
 	}
@@ -269,7 +269,7 @@ func TestUpheldReawardAndSecondComplaintCycle(t *testing.T) {
 	if e.tender("T1").Status != StAwardProposed {
 		t.Fatalf("%+v", e.tender("T1"))
 	}
-	e.ok(e.cc.FinalizeAward(e.anyone(evalT+4+StandstillPeriod), "T1"))
+	e.ok(e.cc.FinalizeAward(e.anyone(evalT+4+StandstillPeriod+SkewGrace), "T1"))
 	if tn := e.tender("T1"); tn.Status != StAwarded || tn.WinnerBidderID != "B2" {
 		t.Fatalf("%+v", tn)
 	}
@@ -279,7 +279,7 @@ func TestUpheldReawardAndSecondComplaintCycle(t *testing.T) {
 	e2.ok(e2.cc.ApproveAward(e2.hope(evalT), "T2"))
 	e2.ok(e2.cc.FileComplaint(e2.bidder(evalT+1, "B2"), "T2", "C1", hx("g")))
 	e2.ok(e2.cc.ResolveComplaint(e2.panel(evalT+2), "T2", "C1", DecisionUpheld, hx("d")))
-	e2.ok(e2.cc.FinalizeEvaluation(e2.tec(evalT+3), "T2", estimate, e2.estSalt(), []string{"B1"}))
+	e2.ok(e2.fe(e2.tec(evalT+3), "T2", estimate, e2.estSalt(), []string{"B1"}))
 	e2.ok(e2.cc.ApproveAward(e2.hope(evalT+4), "T2"))
 	e2.ok(e2.cc.FileComplaint(e2.bidder(evalT+5, "B1"), "T2", "C2", hx("g")))
 	e2.ok(e2.cc.ResolveComplaint(e2.panel(evalT+6), "T2", "C2", DecisionUpheld, hx("d")))
@@ -303,7 +303,7 @@ func TestBidderRoleOnlyFromBPPA(t *testing.T) {
 func TestRevertedAwardRejectsLaterStages(t *testing.T) {
 	e := newEnv(t)
 	e.toEvaluated("T1", []int64{900000, 950000})
-	evalT := openingOf() + 2
+	evalT := openAt() + 2
 	e.ok(e.cc.ApproveAward(e.hope(evalT), "T1"))
 	// C1 sorts before C2; C2 is upheld, so the still OPEN C1 must end MOOT with no open complaint left
 	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B1"), "T1", "C1", hx("g")))
@@ -330,19 +330,19 @@ func TestTOCMembersMustBelongToPEBPPAOrCAG(t *testing.T) {
 	e.bid("T1", "B1", 900000)
 	e.secure("T1", "B1")
 	e.close("T1")
-	foreign := e.ctx(openingOf(), RoleTOCMember, "OtherOrgMSP", "tocx", "")
+	foreign := e.ctx(openAt(), RoleTOCMember, "OtherOrgMSP", "tocx", "")
 	e.fail(e.cc.ApproveOpening(foreign, "T1"), "MSP")
-	e.ok(e.cc.ApproveOpening(e.ctx(openingOf(), RoleTOCMember, peMSP, "toc-pe", ""), "T1"))
-	e.ok(e.cc.ApproveOpening(e.ctx(openingOf(), RoleTOCMember, MSPCAG, "toc-cag", ""), "T1"))
-	e.ok(e.cc.ApproveOpening(e.toc(openingOf(), 3), "T1"))
+	e.ok(e.cc.ApproveOpening(e.ctx(openAt(), RoleTOCMember, peMSP, "toc-pe", ""), "T1"))
+	e.ok(e.cc.ApproveOpening(e.ctx(openAt(), RoleTOCMember, MSPCAG, "toc-cag", ""), "T1"))
+	e.ok(e.cc.ApproveOpening(e.toc(openAt(), 3), "T1"))
 	salt := e.salts["T1B1"]
 	price := e.prices["T1B1"]
-	_, err := e.cc.RevealBid(e.ctx(openingOf()+1, RoleTOCMember, "OtherOrgMSP", "tocx", ""), "T1", "B1", price, salt)
+	_, err := e.cc.RevealBid(e.ctx(openAt()+1, RoleTOCMember, "OtherOrgMSP", "tocx", ""), "T1", "B1", price, salt)
 	e.fail(err, "MSP")
 	// a foreign-MSP BIDDER cannot reveal its own bid, a TOC member of the PE can
-	_, err = e.cc.RevealBid(e.ctx(openingOf()+1, RoleBidder, "BidderMSP", "id-B1", "B1"), "T1", "B1", price, salt)
+	_, err = e.cc.RevealBid(e.ctx(openAt()+1, RoleBidder, "BidderMSP", "id-B1", "B1"), "T1", "B1", price, salt)
 	e.fail(err, "only the bidder")
-	_, err = e.cc.RevealBid(e.ctx(openingOf()+1, RoleTOCMember, peMSP, "toc-pe", ""), "T1", "B1", price, salt)
+	_, err = e.cc.RevealBid(e.ctx(openAt()+1, RoleTOCMember, peMSP, "toc-pe", ""), "T1", "B1", price, salt)
 	e.okQ(err)
 }
 
@@ -377,14 +377,14 @@ func TestMissingAwardKeyIsAnError(t *testing.T) {
 func TestUpheldThenFailedReevaluation(t *testing.T) {
 	e := newEnv(t)
 	e.toEvaluated("T1", []int64{900000, 950000})
-	evalT := openingOf() + 2
+	evalT := openAt() + 2
 	e.ok(e.cc.ApproveAward(e.hope(evalT), "T1"))
 	e.ok(e.cc.FileComplaint(e.bidder(evalT+1, "B2"), "T1", "C1", hx("g")))
 	e.ok(e.cc.ResolveComplaint(e.panel(evalT+2), "T1", "C1", DecisionUpheld, hx("d")))
 	if e.tender("T1").Status != StOpened {
 		t.Fatalf("%+v", e.tender("T1"))
 	}
-	e.ok(e.cc.FinalizeEvaluation(e.tec(evalT+3), "T1", estimate, e.estSalt(), []string{"B1", "B2"}))
+	e.ok(e.fe(e.tec(evalT+3), "T1", estimate, e.estSalt(), []string{"B1", "B2"}))
 	tn := e.tender("T1")
 	if tn.Status != StFailed || tn.WinnerBidderID != "" || tn.WinningPrice != 0 || tn.StandstillEndsAt != 0 {
 		t.Fatalf("%+v", tn)
@@ -420,29 +420,30 @@ func TestGetTenderViewShapeIsStable(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range strings.Fields("docType tenderID peMSP title method docHash estimateCommitment officialEstimate bidSecurityAmount minBidders publishedAt closingAt openingAt status version amendments openingApprovals winnerBidderID winningPrice nonResponsive standstillEndsAt openComplaints awardedAt contractedAt performanceSecurityRef") {
+	for _, k := range strings.Fields("docType tenderID peMSP title method docHash estimateCommitment officialEstimate bidSecurityAmount minBidders publishedAt closingAt openingAt status version amendments openingApprovals openingMSPs milestones winnerBidderID winningPrice nonResponsive standstillEndsAt openComplaints awardedAt contractedAt performanceSecurityRef") {
 		if _, ok := m[k]; !ok {
 			t.Errorf("key %q missing from GetTender view", k)
 		}
 	}
-	for _, k := range []string{"amendments", "openingApprovals", "nonResponsive"} {
+	for _, k := range []string{"amendments", "openingApprovals", "openingMSPs", "nonResponsive", "milestones"} {
 		if _, ok := m[k].([]any); !ok {
 			t.Errorf("%s = %v, want an array", k, m[k])
 		}
 	}
-	if len(m) != 25 {
-		t.Errorf("%d keys, want 25", len(m))
+	if len(m) != 27 {
+		t.Errorf("%d keys, want 27", len(m))
 	}
 }
 
 func TestPolicyWriteFailuresPropagate(t *testing.T) {
 	e := newEnv(t)
 	est := EstimateCommitment("T1", estimate, e.estSalt())
+	e.registerPE(peMSP)
 	e.stub.valErr = errors.New("ledger refused policy")
 	e.fail(e.cc.PublishTender(e.pe(t0), "T1", "Title", "OTM", hx("d"), est, secAmt, 2, closingOf(), openingOf()), "refused policy")
 	e.stub.valErr = nil
 	e.toEvaluated("T2", []int64{900000})
-	e.ok(e.cc.ApproveAward(e.hope(openingOf()+2), "T2"))
+	e.ok(e.cc.ApproveAward(e.hope(openAt()+2), "T2"))
 	e.stub.valErr = errors.New("ledger refused policy")
-	e.fail(e.cc.FileComplaint(e.bidder(openingOf()+3, "B1"), "T2", "C1", hx("g")), "refused policy")
+	e.fail(e.cc.FileComplaint(e.bidder(openAt()+3, "B1"), "T2", "C1", hx("g")), "refused policy")
 }

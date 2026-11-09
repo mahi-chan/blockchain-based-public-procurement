@@ -15,15 +15,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 check_docker
 dest="${1:?usage: backup.sh <dir>}"
 [ -d "$ORG_DIR" ] || die "nothing to back up: $ORG_DIR missing"
-running=$(docker ps -q --filter network=pcbd | wc -l)
+running=0
+for proj in pcbd-net pcbd-ca pcbd-ipfs pcbd-cc; do # ipfs and the CA/chaincode stacks are separate compose projects
+  running=$((running + $(docker ps -q --filter "label=com.docker.compose.project=$proj" | wc -l)))
+done
 if [ "$running" -gt 0 ] && [ "${PCBD_BACKUP_HOT:-}" != 1 ]; then
-  die "$running containers are running. Stop them first (docker stop \$(docker ps -q --filter network=pcbd)) or set PCBD_BACKUP_HOT=1 for a hot copy."
+  die "$running containers are running. Stop them first (docker stop \$(docker ps -q --filter label=com.docker.compose.project)) or set PCBD_BACKUP_HOT=1 for a hot copy."
 fi
 out="$dest/pcbd-backup-$(date +%Y%m%d-%H%M%S)"
 (umask 077 && mkdir -p "$out")
 info "files -> $out/files.tar.gz"
-tar -C "$NETWORK_DIR" -czf "$out/files.tar.gz" organizations channel-artifacts .env.local 2>/dev/null ||
-  tar -C "$NETWORK_DIR" -czf "$out/files.tar.gz" organizations .env.local
+files=(organizations .env.local)
+[ -d "$ARTIFACTS_DIR" ] && files+=(channel-artifacts) # absent before 'up' finished; any other tar error is fatal
+tar -C "$NETWORK_DIR" -czf "$out/files.tar.gz" "${files[@]}"
 chmod 600 "$out/files.tar.gz"
 # any image with tar works; the pinned CouchDB image is already pulled
 img="couchdb:${COUCHDB_VERSION}@${COUCHDB_DIGEST}"

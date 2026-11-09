@@ -383,24 +383,40 @@ func TestFinalizeEvaluationUsesEstimateSecret(t *testing.T) {
 		t.Fatal(e)
 	}
 	sec, _ := sealed.LoadSecret(h.secrets, "T1", "ESTIMATE")
-	code, out, e := h.run("--as", "lged/tec1", "--secrets", h.secrets, "finalize-evaluation", "--tender", "T1", "--non-responsive", "B004, B005")
+	code, out, e := h.run("--as", "lged/tec1", "--secrets", h.secrets, "finalize-evaluation", "--tender", "T1", "--milestones", "600000,400000", "--non-responsive", "B004, B005")
 	if code != 0 {
 		t.Fatalf("code %d err %q", code, e)
 	}
 	c := h.ledger.calls[0]
-	if !c.submit || c.fn != "FinalizeEvaluation" || strings.Join(c.args, "|") != `T1|1000000|`+sec.Salt+`|["B004","B005"]` {
+	if !c.submit || c.fn != "FinalizeEvaluation" || strings.Join(c.args, "|") != `T1|1000000|`+sec.Salt+`|["B004","B005"]|[600000,400000]` {
 		t.Fatalf("call %+v", c)
 	}
 	if strings.Contains(out+e, sec.Salt) {
 		t.Fatal("salt leaked to output")
 	}
-	h.run("--as", "lged/tec1", "--secrets", h.secrets, "finalize-evaluation", "--tender", "T1")
+	h.run("--as", "lged/tec1", "--secrets", h.secrets, "finalize-evaluation", "--tender", "T1", "--milestones", "1")
 	if got := h.ledger.calls[1].args[3]; got != "[]" {
 		t.Fatalf("empty list should be [], got %q", got)
 	}
-	h.run("--as", "lged/tec1", "--secrets", h.secrets, "finalize-evaluation", "--tender", "T1", "--endorsers", "lged,bppa,cag")
+	h.run("--as", "lged/tec1", "--secrets", h.secrets, "finalize-evaluation", "--tender", "T1", "--milestones", "1", "--endorsers", "lged,bppa,cag")
 	if strings.Join(h.ledger.orgs, ",") != "lged,bppa,cag" {
 		t.Fatalf("orgs %v", h.ledger.orgs)
+	}
+}
+
+func TestFinalizeEvaluationNeedsMilestoneSchedule(t *testing.T) {
+	h := newHarness(t)
+	if code, _, e := h.run("--as", "lged/pe1", "--secrets", h.secrets, "commit-estimate", "--tender", "T1", "--estimate", "1000000"); code != 0 {
+		t.Fatal(e)
+	}
+	for _, ms := range []string{"", "x", "1,,y"} {
+		args := []string{"--as", "lged/tec1", "--secrets", h.secrets, "finalize-evaluation", "--tender", "T1"}
+		if ms != "" {
+			args = append(args, "--milestones", ms)
+		}
+		if code, _, e := h.run(args...); code != 2 || !strings.Contains(e, "milestones") || len(h.ledger.calls) != 0 {
+			t.Fatalf("milestones %q: code %d err %q", ms, code, e)
+		}
 	}
 }
 

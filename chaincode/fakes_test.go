@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/x509"
 	"sort"
 	"strings"
 
@@ -112,6 +113,11 @@ type fakeID struct {
 	cid.ClientIdentity
 	id, msp string
 	attrs   map[string]string
+	certRaw string // stands in for the DER of the caller certificate (its SHA-256 is the fingerprint)
+}
+
+func (f *fakeID) GetX509Certificate() (*x509.Certificate, error) {
+	return &x509.Certificate{Raw: []byte(f.certRaw)}, nil
 }
 
 func (f *fakeID) GetID() (string, error)    { return f.id, nil }

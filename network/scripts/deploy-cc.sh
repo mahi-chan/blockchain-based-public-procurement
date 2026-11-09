@@ -30,7 +30,7 @@ cert_expiry_check
 # ---- 1. image -------------------------------------------------------------------------------------------------
 # Docker image IDs are not reproducible (a rebuild of identical source gets a new ID), so the image is built once per
 # source hash and re-used: redeploying unchanged code keeps the package ID and the sequence, changed code gets a new image.
-SRC_HASH=$(cd "$CC_SRC" && cat Dockerfile go.mod go.sum ./*.go | sha256sum | cut -c1-12)
+SRC_HASH=$(cd "$CC_SRC" && { cat Dockerfile go.mod go.sum; find . -maxdepth 1 -name '*.go' ! -name '*_test.go' | LC_ALL=C sort | xargs cat; } | sha256sum | cut -c1-12)
 IMG_TAG="procurechain-ccaas:$MODE-$SRC_HASH"
 if ! docker image inspect "$IMG_TAG" >/dev/null 2>&1; then
   info "building image $IMG_TAG"
@@ -123,13 +123,21 @@ if [ -n "$COMMITTED_JSON" ]; then
   COMMITTED_SEQ=$(jq -r '.sequence // empty' <<<"$COMMITTED_JSON")
   [ -n "$COMMITTED_SEQ" ] || die "querycommitted returned no sequence: $COMMITTED_JSON"
   c_ver=$(jq -r .version <<<"$COMMITTED_JSON")
-  setPeerEnv bppa
-  c_pkg=$(peer lifecycle chaincode queryapproved -C "$CHANNEL" -n "$CC_NAME" --sequence "$COMMITTED_SEQ" --output json 2>/dev/null |
-    jq -r '.source.Type.LocalPackage.package_id // empty') || c_pkg=""
-  # a demo (accelerated time) image must never replace a real one on a live channel
-  if [ "$MODE" = demo ] && [[ "$c_pkg" == "${CC_NAME}_"*_real_* ]]; then
-    die "refusing to deploy a DEMO image: the committed definition (sequence $COMMITTED_SEQ, $c_pkg) is a REAL build. Deploy 'real', or run './network.sh down' to start a demo network."
-  fi
+  # What each approving org approved (package ID, whose label carries the build mode). Fails closed: a committed
+  # definition whose approval cannot be read, or has no package, is an error, never "not real".
+  declare -A C_PKG
+  for k in "${PEER_ORGS[@]}"; do
+    setPeerEnv "$k"
+    out=$(peer lifecycle chaincode queryapproved -C "$CHANNEL" -n "$CC_NAME" --sequence "$COMMITTED_SEQ" --output json 2>&1) ||
+      die "queryapproved failed for ${ORG_MSP[$k]} at committed sequence $COMMITTED_SEQ: $out"
+    C_PKG[$k]=$(jq -r '.source.Type.LocalPackage.package_id // empty' <<<"$out")
+    [ -n "${C_PKG[$k]}" ] || die "${ORG_MSP[$k]} has no approved package for committed sequence $COMMITTED_SEQ; cannot tell demo from real: $out"
+    # a demo (accelerated time) image must never replace a real one on a live channel
+    if [ "$MODE" = demo ] && [[ "${C_PKG[$k]}" == "${CC_NAME}_"*_real_* ]]; then
+      die "refusing to deploy a DEMO image: ${ORG_MSP[$k]} approved a REAL build at sequence $COMMITTED_SEQ (${C_PKG[$k]}). Deploy 'real', or run './network.sh down' to start a demo network."
+    fi
+  done
+  c_pkg="${C_PKG[bppa]}"
   if [ "$c_ver" = "$CC_VERSION" ] && [ "$c_pkg" = "${PKG_ID[bppa]}" ]; then CC_SEQUENCE=$COMMITTED_SEQ; else CC_SEQUENCE=$((COMMITTED_SEQ + 1)); fi
   info "committed sequence $COMMITTED_SEQ (version $c_ver, package ${c_pkg:-unknown}); deploying sequence $CC_SEQUENCE"
 fi
@@ -145,7 +153,7 @@ for k in "${PEER_ORGS[@]}"; do
   fi
 done
 
-# ---- 5. CCaaS containers (one per peer org), always recreated with the current package IDs ---------------------------
+# ---- 5. CCaaS containers (one per peer org), recreated only when their package ID or image changed ---------------------------
 info "starting 6 procurechain-ccaas containers ($MODE image)"
 for k in "${PEER_ORGS[@]}"; do
   var="CHAINCODE_ID_$(printf '%s' "$k" | tr '[:lower:]' '[:upper:]')"
@@ -153,7 +161,7 @@ for k in "${PEER_ORGS[@]}"; do
 done
 allow_demotime=""
 [ "$MODE" = demo ] && allow_demotime=1
-CC_IMAGE="procurechain-ccaas:$MODE" PCBD_ALLOW_DEMOTIME="$allow_demotime" CC_USER="$(id -u):$(id -g)" compose compose-cc.yaml up -d --force-recreate >/dev/null
+CC_IMAGE="procurechain-ccaas:$MODE" PCBD_ALLOW_DEMOTIME="$allow_demotime" CC_USER="$(id -u):$(id -g)" compose compose-cc.yaml up -d >/dev/null # compose recreates only containers whose package ID (env) or image changed
 
 # ---- 6. approve and commit ----------------------------------------------------------------------------------------
 # Every peer org that serves queries or endorses must approve the definition (a peer refuses to run a chaincode its org

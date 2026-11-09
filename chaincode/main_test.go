@@ -138,7 +138,7 @@ func TestServerFromEnvRejectsMalformedPEM(t *testing.T) {
 }
 
 func TestRunRejectsBadServerConfig(t *testing.T) {
-	err := run(envGetter(map[string]string{"CHAINCODE_SERVER_ADDRESS": "0.0.0.0:9999"}))
+	err := run(envGetter(map[string]string{"CHAINCODE_SERVER_ADDRESS": "0.0.0.0:9999", "PCBD_ALLOW_DEMOTIME": "1"}))
 	if err == nil || !strings.Contains(err.Error(), "CHAINCODE_ID") {
 		t.Fatalf("err = %v", err)
 	}

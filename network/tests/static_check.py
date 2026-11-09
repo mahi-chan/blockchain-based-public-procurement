@@ -198,8 +198,7 @@ try:
           acl.get("gateway/CommitStatus") == "/Channel/Application/Writers"
           and all(acl.get(k) == "/Channel/Application/Readers" for k in
                   ("qscc/GetBlockByNumber", "qscc/GetBlockByHash", "qscc/GetBlockByTxID", "qscc/GetChainInfo",
-                   "qscc/GetTransactionByID", "event/Block", "gateway/ChaincodeEvents"))
-          and acl.get("event/FilteredBlock") == "/Channel/Application/Writers")
+                   "qscc/GetTransactionByID", "event/Block", "event/FilteredBlock", "gateway/ChaincodeEvents")))
     check("configtx: SmartBFT RequestBatchMaxBytes", od["SmartBFT"].get("RequestBatchMaxBytes") == 10485760)
     check("configtx: capabilities (channel V3_0 for BFT)", "V3_0" in prof["Capabilities"])
     check("configtx: channel Readers/Writers ImplicitMeta ANY",
