@@ -14,13 +14,14 @@ import (
 
 	"pcbd/internal/fabric"
 	"pcbd/internal/ipfs"
+	"pcbd/internal/procure"
 	"pcbd/internal/sealed"
 )
 
 // maxAmount mirrors MaxAmount in chaincode/model.go (10^15 whole BDT).
 const maxAmount = int64(1_000_000_000_000_000)
 
-const estimateBidder = "ESTIMATE"
+const estimateBidder = procure.EstimateKey
 
 // notInSealMsg is part of the error GetInclusionProof returns for an unknown
 // commitment ("commitment not in the seal of tender %s", chaincode/contract.go).
@@ -468,7 +469,7 @@ func (c *cli) reveal(args []string) error {
 	if err != nil {
 		return err
 	}
-	var onChain chainBid
+	var onChain procure.ChainBid
 	if err := json.Unmarshal(raw, &onChain); err != nil {
 		return fmt.Errorf("unexpected GetBid response: %w", err)
 	}
