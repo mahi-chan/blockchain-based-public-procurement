@@ -320,6 +320,12 @@ func TestCombineVerifiedExcludesWrongPartial(t *testing.T) {
 	if len(excluded) != 1 || excluded[0] != "lged/toc1" {
 		t.Fatalf("excluded = %v, want [lged/toc1]", excluded)
 	}
+	// a malformed point is excluded like a wrong one, not fatal
+	ps = partials(t, shares, k, 0, 1, 2, 3, 4)
+	ps[1].D = "not a point"
+	if s, excluded, err = CombineVerified(pub, k, ps, opens); err != nil || !bytes.Equal(s, want) || len(excluded) != 1 || excluded[0] != ps[1].Holder {
+		t.Fatalf("malformed: excluded = %v err=%v", excluded, err)
+	}
 	// all good, surplus: nothing excluded
 	if _, excluded, err = CombineVerified(pub, k, partials(t, shares, k, 0, 1, 2, 3, 4), opens); err != nil || len(excluded) != 0 {
 		t.Fatalf("excluded = %v err=%v", excluded, err)

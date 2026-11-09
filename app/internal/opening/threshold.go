@@ -346,15 +346,14 @@ func CombineVerified(pub PublicKey, k []byte, parts []Partial, opens func(s []by
 		return nil, nil, err
 	}
 	t := pub.Threshold
-	try := func(use []Partial) ([]byte, error) {
+	// try returns S if the subset opens the package; a malformed D point just means "does not open",
+	// so one holder sending garbage cannot stop the others from opening.
+	try := func(use []Partial) []byte {
 		s, err := interpolate(use)
-		if err != nil {
-			return nil, err
+		if err != nil || !opens(s) {
+			return nil
 		}
-		if !opens(s) {
-			return nil, nil
-		}
-		return s, nil
+		return s
 	}
 	pick := make([]int, t)
 	for i := range pick {
@@ -367,20 +366,14 @@ func CombineVerified(pub PublicKey, k []byte, parts []Partial, opens func(s []by
 		for i, j := range pick {
 			use[i], in[j] = parts[j], true
 		}
-		s, err := try(use)
-		if err != nil {
-			return nil, nil, err
-		}
-		if s != nil {
+		if s := try(use); s != nil {
 			for j, p := range parts {
 				if in[j] {
 					continue
 				}
 				// p is right iff swapping it for one member of a working subset still opens
 				swapped := append([]Partial{p}, use[1:]...)
-				if ok, err := try(swapped); err != nil {
-					return nil, nil, err
-				} else if ok == nil {
+				if try(swapped) == nil {
 					bad = append(bad, p.Holder)
 				}
 			}

@@ -82,19 +82,20 @@ done
 docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon (is it running, and is your user in the docker group?)"
 peer version >/dev/null 2>&1 || die "'peer version' failed; install the Fabric binaries (Phase 0)"
 [ -x "$NET/network.sh" ] || die "$NET/network.sh is missing or not executable (Phases 1-3 not applied?)"
+# Wipe guard, before anything is deleted: a leftover peer/chaincode container or ledger volume means there may be a
+# real network (and real bid secrets) here.
+if [ "${PCBD_ALLOW_WIPE:-}" != 1 ] && [ "${CI:-}" != true ]; then
+  found=$(docker ps -a --format '{{.Names}}'; docker volume ls -q) # captured: grep -q on a pipe can SIGPIPE docker
+  if grep -Eq 'peer0|^procurechain-ccaas' <<<"$found"; then
+    die "an existing Fabric network (peer/chaincode containers or ledger volumes) was found and this script would destroy it and the bid secrets in $PCBD_SECRETS; set PCBD_ALLOW_WIPE=1 to confirm"
+  fi
+fi
 (cd app && go build -o bin/pcbd ./cmd/pcbd)
 rm -rf "$PCBD_SECRETS" "$SHARES" "$ROOT/opening-shares/DEMO-B"
 TMPD=$(mktemp -d)
 echo "    pcbd built, old bid secrets and opening shares cleared"
 
 say "Starting from a clean slate: network down, up, channel, enroll, deploy chaincode (demo time scale)"
-# Wipe guard: a leftover peer/chaincode container or ledger volume means there may be a real network here.
-if [ "${PCBD_ALLOW_WIPE:-}" != 1 ] && [ "${CI:-}" != true ]; then
-  if docker ps -a --format '{{.Names}}' | grep -Eq '^(peer0\.|procurechain-ccaas)' ||
-    docker volume ls -q | grep -Eq 'peer0'; then
-    die "an existing Fabric network (peer/chaincode containers or ledger volumes) was found and this script would destroy it; set PCBD_ALLOW_WIPE=1 to confirm"
-  fi
-fi
 "$NET/network.sh" down
 "$NET/network.sh" up
 IPFS_API=${PCBD_IPFS_API:-http://127.0.0.1:5001}
