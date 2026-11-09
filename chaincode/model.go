@@ -351,3 +351,11 @@ type Expiry struct {
 	FromStatus string `json:"fromStatus"`
 	ExpiredAt  int64  `json:"expiredAt"`
 }
+
+// bidCommit indexes a bid commitment on its tender, so SubmitBid can reject a copied commitment by a point read.
+type bidCommit struct {
+	DocType    string `json:"docType"`
+	TenderID   string `json:"tenderID"`
+	Commitment string `json:"commitment"`
+	BidderID   string `json:"bidderID"`
+}

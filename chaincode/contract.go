@@ -39,6 +39,7 @@ const (
 	objMilestone = "MILESTONE"
 	objPE        = "PROCURINGENTITY"
 	objExpiry    = "EXPIRY"
+	objBidCommit = "BIDCOMMIT" // (tenderID, commitment) -> bidderID: duplicate check by point read, no range scan
 )
 
 var hex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -894,19 +895,30 @@ func (c *ProcureContract) SubmitBid(ctx contractapi.TransactionContextInterface,
 	} else if !found {
 		return fmt.Errorf("no opening key is registered for tender %s: bids cannot be sealed to an unregistered key", tenderID)
 	}
-	others, err := listBids(stub, tenderID)
+	// A point read, not a scan of the tender's bids: a scan would make every concurrent bidder on the tender
+	// fail with PHANTOM_READ_CONFLICT. Two bidders racing for one commitment still conflict on this key.
+	var owner bidCommit
+	if found, err := getObj(stub, &owner, objBidCommit, tenderID, commitment); err != nil {
+		return err
+	} else if found && owner.BidderID != a.BidderID {
+		return fmt.Errorf("commitment is already used by another bid on tender %s", tenderID)
+	}
+	b := Bid{TenderID: tenderID, BidderID: a.BidderID}
+	found, err := getObj(stub, &b, objBid, tenderID, a.BidderID)
 	if err != nil {
 		return err
 	}
-	for _, o := range others {
-		if o.BidderID != a.BidderID && o.Commitment == commitment {
-			return fmt.Errorf("commitment is already used by another bid on tender %s", tenderID)
+	if found && b.Commitment != commitment {
+		// the bidder's previous commitment (any status) is replaced and freed, as the overwritten record was
+		k, err := ckey(stub, objBidCommit, tenderID, b.Commitment)
+		if err != nil {
+			return err
+		}
+		if err := stub.DelState(k); err != nil {
+			return err
 		}
 	}
-	b := Bid{TenderID: tenderID, BidderID: a.BidderID}
-	if found, err := getObj(stub, &b, objBid, tenderID, a.BidderID); err != nil {
-		return err
-	} else if found && b.Status != BsCommitted {
+	if found && b.Status != BsCommitted {
 		// a WITHDRAWN bid starts afresh (its security record is not carried over)
 		b = Bid{TenderID: tenderID, BidderID: a.BidderID}
 	}
@@ -914,6 +926,9 @@ func (c *ProcureContract) SubmitBid(ctx contractapi.TransactionContextInterface,
 	b.Commitment, b.PackageCID, b.Status, b.SubmittedAt = commitment, packageCID, BsCommitted, ts
 	b.Price, b.RevealedAt = 0, 0
 	if err := saveBid(stub, &b); err != nil {
+		return err
+	}
+	if err := putObj(stub, &bidCommit{DocType: objBidCommit, TenderID: tenderID, Commitment: commitment, BidderID: a.BidderID}, objBidCommit, tenderID, commitment); err != nil {
 		return err
 	}
 	return emit(ctx, EvtBidCommitted, map[string]any{"tenderID": tenderID, "commitment": commitment})

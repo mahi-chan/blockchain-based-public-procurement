@@ -22,7 +22,8 @@ type fakeStub struct {
 	eventData []byte
 	events    int // SetEvent calls in the current tx
 	valParams map[string][]byte
-	valErr    error // injected SetStateValidationParameter failure
+	valErr    error    // injected SetStateValidationParameter failure
+	ranges    []string // object types of range queries (GetStateByPartialCompositeKey), oldest first
 }
 
 func newFakeStub() *fakeStub {
@@ -77,6 +78,7 @@ func (f *fakeStub) SetStateValidationParameter(k string, ep []byte) error {
 	return nil
 }
 func (f *fakeStub) GetStateByPartialCompositeKey(t string, a []string) (shim.StateQueryIteratorInterface, error) {
+	f.ranges = append(f.ranges, t)
 	prefix, err := shim.CreateCompositeKey(t, a)
 	if err != nil {
 		return nil, err
