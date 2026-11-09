@@ -586,6 +586,37 @@ func (c *ProcureContract) RegisterBidder(ctx contractapi.TransactionContextInter
 	return emit(ctx, EvtBidderRegistered, map[string]any{"bidderID": bidderID})
 }
 
+// UpdateBidderCert (R0c) replaces the certificate fingerprint of a registered bidder after its
+// certificate was re-enrolled, and appends the change to the bidder's history. Caller: REGISTRAR at
+// BPPAMSP. The bidder's status (including a debarment) is left untouched.
+func (c *ProcureContract) UpdateBidderCert(ctx contractapi.TransactionContextInterface, bidderID, newCertFingerprint, reasonHash string) error {
+	a, err := requireRole(ctx, RoleRegistrar, MSPBPPA)
+	if err != nil {
+		return err
+	}
+	if err := checkHex64("newCertFingerprint", newCertFingerprint); err != nil {
+		return err
+	}
+	if err := checkHex64("reasonHash", reasonHash); err != nil {
+		return err
+	}
+	stub := ctx.GetStub()
+	b, err := loadBidder(stub, bidderID)
+	if err != nil {
+		return err
+	}
+	ts, err := now(ctx)
+	if err != nil {
+		return err
+	}
+	b.CertHistory = append(b.CertHistory, CertChange{OldFingerprint: b.CertFingerprint, NewFingerprint: newCertFingerprint, At: ts, By: a.ID, ReasonHash: reasonHash})
+	b.CertFingerprint = newCertFingerprint
+	if err := putObj(stub, b, objBidder, bidderID); err != nil {
+		return err
+	}
+	return emit(ctx, EvtBidderCertUpdated, map[string]any{"bidderID": bidderID, "newCertFingerprint": newCertFingerprint})
+}
+
 // DebarBidder (R17) debars a bidder until the given time. Caller: REGISTRAR at BPPAMSP.
 func (c *ProcureContract) DebarBidder(ctx contractapi.TransactionContextInterface, bidderID string, until int64, orderRef string) error {
 	if _, err := requireRole(ctx, RoleRegistrar, MSPBPPA); err != nil {

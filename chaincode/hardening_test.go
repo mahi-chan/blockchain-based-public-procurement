@@ -403,3 +403,28 @@ func TestCertificateFingerprintEnforced(t *testing.T) {
 	e.fail(err, "fingerprint")
 	e.reveal("T1", "B1") // the registered certificate works
 }
+
+func TestUpdateBidderCert(t *testing.T) {
+	e := newEnv(t)
+	e.register("B1")
+	e.publish("T1", 1)
+	c := BidCommitment("T1", "B1", 5, hx("s"))
+	re := func(ts int64) *fakeCtx { x := e.bidder(ts, "B1"); x.id.certRaw = "re-enrolled"; return x }
+	e.fail(e.cc.SubmitBid(re(t0+day), "T1", c, "cid"), "fingerprint")
+	why := hx("reenroll")
+	e.fail(e.cc.UpdateBidderCert(e.pe(t0), "B1", hx("re-enrolled"), why), "role")
+	e.fail(e.cc.UpdateBidderCert(e.ctx(t0, RoleRegistrar, peMSP, "r", ""), "B1", hx("re-enrolled"), why), "MSP")
+	e.fail(e.cc.UpdateBidderCert(e.registrar(t0), "B1", "short", why), "newCertFingerprint")
+	e.fail(e.cc.UpdateBidderCert(e.registrar(t0), "B1", hx("re-enrolled"), "bad"), "reasonHash")
+	e.fail(e.cc.UpdateBidderCert(e.registrar(t0), "B9", hx("re-enrolled"), why), "not registered")
+	e.ok(e.cc.UpdateBidderCert(e.registrar(t0+1), "B1", hx("re-enrolled"), why))
+	if e.stub.eventName != EvtBidderCertUpdated {
+		t.Fatal(e.stub.eventName)
+	}
+	e.ok(e.cc.SubmitBid(re(t0+day), "T1", c, "cid"))
+	e.fail(e.cc.SubmitBid(e.bidder(t0+day, "B1"), "T1", c, "cid"), "fingerprint")
+	b, err := loadBidder(e.stub, "B1")
+	if err != nil || len(b.CertHistory) != 1 || b.CertHistory[0].OldFingerprint != hx("cert-B1") || b.CertHistory[0].At != t0+1 || b.CertHistory[0].By != "reg1" || b.CertHistory[0].ReasonHash != why {
+		t.Fatalf("history %+v %v", b, err)
+	}
+}

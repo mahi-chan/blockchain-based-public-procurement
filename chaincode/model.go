@@ -108,6 +108,7 @@ const (
 // Event names (one per transaction).
 const (
 	EvtBidderRegistered            = "BidderRegistered"
+	EvtBidderCertUpdated           = "BidderCertUpdated"
 	EvtTenderPublished             = "TenderPublished"
 	EvtOpeningKeyRegistered        = "OpeningKeyRegistered"
 	EvtTenderAmended               = "TenderAmended"
@@ -230,14 +231,24 @@ type Award struct {
 
 // Bidder is a registered bidder.
 type Bidder struct {
-	DocType         string `json:"docType"`
-	BidderID        string `json:"bidderID"`
-	RegNoHash       string `json:"regNoHash"`
-	CertFingerprint string `json:"certFingerprint"`
-	Status          string `json:"status"`
-	DebarredUntil   int64  `json:"debarredUntil"`
-	DebarOrderRef   string `json:"debarOrderRef"`
-	RegisteredAt    int64  `json:"registeredAt"`
+	DocType         string       `json:"docType"`
+	BidderID        string       `json:"bidderID"`
+	RegNoHash       string       `json:"regNoHash"`
+	CertFingerprint string       `json:"certFingerprint"`
+	Status          string       `json:"status"`
+	DebarredUntil   int64        `json:"debarredUntil"`
+	DebarOrderRef   string       `json:"debarOrderRef"`
+	RegisteredAt    int64        `json:"registeredAt"`
+	CertHistory     []CertChange `json:"certHistory"` // append-only record of UpdateBidderCert calls
+}
+
+// CertChange is one entry of a bidder's certificate history.
+type CertChange struct {
+	OldFingerprint string `json:"oldFingerprint"`
+	NewFingerprint string `json:"newFingerprint"`
+	At             int64  `json:"at"`
+	By             string `json:"by"`
+	ReasonHash     string `json:"reasonHash"`
 }
 
 // Bid is a sealed (committed) bid; Price is zero until revealed.

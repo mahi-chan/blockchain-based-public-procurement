@@ -68,6 +68,7 @@ ORACLE_BANK, TOC_MEMBER, TEC_CHAIR, HOPE, REVIEW_PANEL, ENGINEER, MONITOR, ORACL
 | Rule | Function | Caller role (MSP) | Key conditions |
 |---|---|---|---|
 | R0 | `RegisterBidder(bidderID, regNoHash, certFingerprint)` | REGISTRAR (BPPAMSP) | new ID, no `\|` in ID, regNoHash 64-hex; status ACTIVE |
+| R0c | `UpdateBidderCert(bidderID, newCertFingerprint, reasonHash)` | REGISTRAR (BPPAMSP) | bidder registered; both 64-hex; replaces `certFingerprint` and appends {old, new, at, by, reasonHash} to `certHistory`; status and debarment untouched; event BidderCertUpdated; call it after a bidder's certificate is re-enrolled |
 | R0b | `RegisterProcuringEntity(mspID)`, `RevokeProcuringEntity(mspID)` | REGISTRAR (BPPAMSP) | allow-list entry `PROCURINGENTITY(mspID)` {active}; registering is idempotent; reserved MSPs (BPPA, CAG, ACC, BCC, Civil, Bank, Finance) are refused; key policy BPPAMSP AND CAGMSP; revoking only stops new tenders |
 | R1 | `PublishTender(tenderID, title, method, docHash, estimateCommitment, bidSecurityAmount, minBidders, closingAt, openingAt)` | PE_OFFICIAL (PEMSP = caller MSP) | caller MSP must be an active allow-list entry (R0b); method OTM/LTM/RFQ; `closingAt` and `openingAt` in `(now, now+10y]`; `closingAt-now >= MinTenderPeriod[method]`; `openingAt >= closingAt`; hashes 64-hex; rejects an oversight-body MSP as PE; sets the TENDER key policy (PEMSP AND BPPAMSP AND CAGMSP) and creates the AWARD key with its policy; status PUBLISHED, Version 1 |
 | R1b | `RegisterOpeningKey(tenderID, pubKeySHA256)`, query `GetOpeningKey(tenderID)` | REGISTRAR (BPPAMSP), the dealer organisation | tender PUBLISHED; 64-hex; write-once (error if registered); stores `OPENINGKEY(tenderID)` {sha256, registeredBy, registeredAt}; key policy BPPAMSP AND CAGMSP; event OpeningKeyRegistered. `SubmitBid` is rejected until a key is registered. The registration has no recovery path: a wrong hash sent by a raw invoke cannot be replaced and makes the tender unbiddable (`pcbd opening register` computes the hash from the file, so only raw invokes are exposed). `AmendTender` never touches it: the registered hash is the trust anchor for the opening key (the PE-written tender document is not) |
@@ -95,7 +96,7 @@ ORACLE_BANK, TOC_MEMBER, TEC_CHAIR, HOPE, REVIEW_PANEL, ENGINEER, MONITOR, ORACL
 Statuses: tender PUBLISHED, CLOSED, OPENED, EVALUATED, AWARD_PROPOSED, UNDER_REVIEW, AWARDED, CONTRACTED, FAILED;
 bid COMMITTED, WITHDRAWN, REVEALED, INVALID; bidder ACTIVE, DEBARRED.
 
-Events: BidderRegistered, TenderPublished, OpeningKeyRegistered, TenderAmended, BidCommitted, BidSecurityRecorded, BidWithdrawn,
+Events: BidderRegistered, BidderCertUpdated, TenderPublished, OpeningKeyRegistered, TenderAmended, BidCommitted, BidSecurityRecorded, BidWithdrawn,
 TenderSealed, OpeningApproved, BidRevealed, EvaluationFinalized, NotificationOfIntention, ComplaintFiled,
 ComplaintResolved, NOAIssued, BidderDebarred, PerformanceSecurityRecorded, AwardLapsed,
 MilestoneApprovalRecorded, PaymentRequested, PaymentRecorded, ProcuringEntityRegistered, ProcuringEntityRevoked,
@@ -242,7 +243,7 @@ All hashes are lowercase hex SHA-256.
 * `SubmittedAt` is the time of the latest (re)submission, so replacing a bid moves its tie-break position.
 * A bid withdrawn and re-submitted starts with no bid security on record.
 * The transaction timestamp is client-supplied; `SkewGrace` and the 10-year bound limit what skew can do, but the endorsers' own clock-skew checks remain the primary guard.
-* `certFingerprint` is compared to the caller's certificate, so a bidder whose certificate is re-enrolled cannot act until its fingerprint is updated; there is no update function yet (register a new bidder ID).
+* `certFingerprint` is compared to the caller's certificate, so a bidder whose certificate is re-enrolled cannot act until a REGISTRAR calls `UpdateBidderCert`; the registrar is trusted to verify the new certificate off-chain (the history keeps the audit trail).
 * `GetBid`/`ListBids` confidentiality is a chaincode-level read filter: the data is still in the channel ledger and in blocks, which the channel ACLs (network side) must protect.
 * The milestone schedule is fixed per evaluation round by the TEC chair; there is no amendment function.
 * Role-only checks for PE_OFFICIAL, TOC_MEMBER, BIDDER, ENGINEER and MONITOR trust the issuing organisation's CA.
