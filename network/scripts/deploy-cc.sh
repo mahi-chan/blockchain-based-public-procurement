@@ -183,12 +183,23 @@ for k in "${PEER_ORGS[@]}"; do approve "$k"; done
 if [ "$COMMITTED_SEQ" = "$CC_SEQUENCE" ]; then
   info "$CC_NAME already committed at sequence $CC_SEQUENCE"
 else
-  setPeerEnv bppa
-  ready=$(peer lifecycle chaincode checkcommitreadiness --channelID "$CHANNEL" --name "$CC_NAME" --version "$CC_VERSION" \
-    --sequence "$CC_SEQUENCE" --signature-policy "$POLICY" --output json)
-  for k in "${APPROVERS[@]}"; do
-    jq -e --arg m "${ORG_MSP[$k]}" '.approvals[$m]==true' <<<"$ready" >/dev/null || die "${ORG_MSP[$k]} has not approved: $ready"
+  # Each approval waited only for its own org's peer; the commit is endorsed by every approver's peer, so wait (bounded)
+  # until each of them has all approvals in its ledger before committing.
+  for p in "${APPROVERS[@]}"; do
+    setPeerEnv "$p"
+    for try in $(seq 1 60); do
+      ready=$(peer lifecycle chaincode checkcommitreadiness --channelID "$CHANNEL" --name "$CC_NAME" --version "$CC_VERSION" \
+        --sequence "$CC_SEQUENCE" --signature-policy "$POLICY" --output json)
+      missing=""
+      for k in "${APPROVERS[@]}"; do
+        jq -e --arg m "${ORG_MSP[$k]}" '.approvals[$m]==true' <<<"$ready" >/dev/null || missing="$missing ${ORG_MSP[$k]}"
+      done
+      [ -z "$missing" ] && break
+      [ "$try" -lt 60 ] || die "peer of ${ORG_MSP[$p]} still lacks approvals from:$missing after 60 s: $ready"
+      sleep 1
+    done
   done
+  setPeerEnv bppa
   peers=()
   for k in "${APPROVERS[@]}"; do
     peers+=(--peerAddresses "localhost:${PEER_PORT[$k]}" --tlsRootCertFiles "$ORG_DIR/peerOrganizations/$(orgDomain "$k")/peers/$(peerHost "$k")/tls/ca.crt")
