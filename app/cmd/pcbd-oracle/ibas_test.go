@@ -579,3 +579,26 @@ func TestIbasRefusesZeroScheduledAmount(t *testing.T) {
 		t.Fatal("paid a zero-amount milestone")
 	}
 }
+
+// An event that cannot be parked keeps retrying: the stream must never move past an unrecorded payment.
+func TestIbasUnwritableDeadLetterKeepsRetrying(t *testing.T) {
+	base := &fakeMilestones{fakeLedger: newFake(), status: map[string]string{"A/1": "APPROVED", "A/2": "APPROVED"}}
+	m := &poisonLedger{fakeMilestones: base, poisoned: true}
+	src := &fakeSource{all: []event{reqEvent("A", 1, 9), reqEvent("A", 2, 10)}}
+	var log lockedBuf
+	o := testIbas(t, m, src, &log)
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o.dlDir = filepath.Join(blocker, "dl") // a directory below a regular file cannot be created
+	runUntil(t, o, func() bool { return strings.Contains(log.String(), "could not be written to a file, retrying it") })
+	if o.handed["A/1"] {
+		t.Fatal("an unparked poison event was marked handled")
+	}
+	base.mu.Lock()
+	defer base.mu.Unlock()
+	if base.status["A/2"] == "PAID" {
+		t.Fatal("the cursor moved past an unparked poison event")
+	}
+}

@@ -147,8 +147,11 @@ func (i *ibas) consume(ctx context.Context, ch <-chan event, next *uint64) {
 				i.fails[ef.Key]++
 				if i.fails[ef.Key] >= deadLetterAfter {
 					// Poison event: park it and go on, so that later payments are not blocked behind it.
-					i.deadLetter(ef, ev.Block)
-					continue
+					if i.deadLetter(ef, ev.Block) {
+						continue
+					}
+					*next = ev.Block // not parked: never move past an unrecorded payment
+					return
 				}
 				*next = ev.Block // come back to this event
 				i.out("ibas: giving up on the event of block %d for now (round %d of %d): %v", ev.Block, i.fails[ef.Key], deadLetterAfter, err)
@@ -182,15 +185,16 @@ func (i *ibas) deadLetterName(tender string, n int) string {
 	return "dl-" + hex.EncodeToString(sum[:8]) + ".json"
 }
 
-// deadLetter parks a poison event in a 0600 file and goes on with the next one.
-func (i *ibas) deadLetter(ef *eventFailure, block uint64) {
+// deadLetter parks a poison event in a 0600 file; false means it could not be parked and must keep retrying.
+func (i *ibas) deadLetter(ef *eventFailure, block uint64) bool {
 	data, _ := json.Marshal(deadLetter{TenderID: ef.Tender, N: ef.N, Block: block, Error: ef.Err.Error(), At: i.now().Unix()})
-	i.markHandled(ef.Key) // not retried again by this process; the next start tries it once
 	if err := sealed.WritePrivateFile(i.dlDir, i.deadLetterName(ef.Tender, ef.N), data, true); err != nil {
-		i.out("ibas: DEAD LETTER: %s milestone %d failed %d rounds (%v) and could not be written to a file: %v", ef.Tender, ef.N, deadLetterAfter, ef.Err, err)
-		return
+		i.out("ibas: DEAD LETTER: %s milestone %d failed %d rounds (%v) and could not be written to a file, retrying it: %v", ef.Tender, ef.N, deadLetterAfter, ef.Err, err)
+		return false
 	}
+	i.markHandled(ef.Key) // not retried again by this process; the next start tries it once
 	i.out("ibas: DEAD LETTER: %s milestone %d failed %d rounds, parked in %s, continuing with later events: %v", ef.Tender, ef.N, deadLetterAfter, i.dlDir, ef.Err)
+	return true
 }
 
 // retryDeadLetters gives every parked event one more try at start-up; a success removes its file.

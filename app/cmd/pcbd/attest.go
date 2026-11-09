@@ -192,6 +192,7 @@ func checkAgainstLedger(l ledger, kind, tender, bidder string, milestone int, am
 			Status       string `json:"status"`
 			EvidenceHash string `json:"evidenceHash"`
 			PaymentRef   string `json:"paymentRef"`
+			Amount       int64  `json:"amount"`
 		}
 		if err := evalJSON(l, &m, "GetMilestone", tender, strconv.Itoa(milestone)); err != nil {
 			return "", err
@@ -205,6 +206,8 @@ func checkAgainstLedger(l ledger, kind, tender, bidder string, milestone int, am
 			return "", fmt.Errorf("attestation is for milestone %d, not %d", att.N, milestone)
 		case att.EvidenceHash != m.EvidenceHash:
 			return "", errors.New("attested evidence hash differs from the ledger's")
+		case att.Amount != m.Amount:
+			return "", fmt.Errorf("attested amount %d differs from the ledger's %d", att.Amount, m.Amount)
 		}
 		return m.PaymentRef, nil
 	}

@@ -202,6 +202,10 @@ func TestVerifyAttestationPayment(t *testing.T) {
 			t.Errorf("%s: %d %q", name, code, e)
 		}
 	}
+	f.h.ledger.results["GetMilestone"] = fmt.Sprintf(`{"status":"PAID","evidenceHash":"abc","paymentRef":%q,"amount":5}`, f.chainRef)
+	if code, _, e := f.run("--kind", "payment", "--tender", "DEMO-A", "--milestone", "1"); code != 1 || !strings.Contains(e, "attested amount 0 differs from the ledger's 5") {
+		t.Errorf("amount: %d %q", code, e)
+	}
 	// claim n differs from the serial's milestone
 	g := newAttFixture(t, jws.Attestation{Claims: jws.Claims{Iss: jws.IBASIssuer, Sub: "IBAS-DEMO-A-1"}, TenderID: "DEMO-A", N: 7, EvidenceHash: "abc"}, jws.IBASKid)
 	g.h.ledger.results["GetMilestone"] = fmt.Sprintf(`{"status":"PAID","evidenceHash":"abc","paymentRef":%q}`, g.chainRef)
