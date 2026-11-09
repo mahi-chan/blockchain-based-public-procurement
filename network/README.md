@@ -167,7 +167,10 @@ certs, and the orderer consenter certs. The script fails if a private key or a n
 - Single-host demo: `crypto.sh` runs the script for all 15 orgs, builds the orderer TLS CA bundle from `exchange/`
   and runs `configtxgen`. `configtx.yaml` reads only `exchange/<org>/...`.
 - Production: each org sends its `exchange/<org>/` to the operator who runs `configtxgen` (any one party; it holds no
-  secrets) and every orderer org starts its node from its own `organizations/` tree. `exchange/` is gitignored.
+  private keys but is a trust anchor: it could swap a root, so every org checks its root CA and TLS CA SHA-256
+  fingerprints out of band before signing the channel config, and the operator re-runs the chain checks on each drop
+  and rejects files outside that org's own domains) and every orderer org starts its node from its own
+  `organizations/` tree. `exchange/` is gitignored.
 - HSM (production path, not built): keep the CA, node and Admin keys in an HSM and set the Fabric BCCSP `PKCS11`
   provider on peers, orderers and the CA server; `org-bootstrap.sh` would then request a CSR from the HSM key
   instead of calling `openssl genpkey`.

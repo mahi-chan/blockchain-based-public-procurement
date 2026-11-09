@@ -5,7 +5,7 @@
 # cert, in the cryptogen directory layout under $ORG_DIR (default network/organizations/). Private keys stay there
 # (mode 600). Only public material (CA certs, TLS CA certs, MSP config.yaml, orderer consenter certs) is copied to
 # $EXCHANGE_DIR/<org>/ (default network/exchange/<org>/) for whoever runs configtxgen.
-# Idempotent: an existing org output is kept.
+# Idempotent: a completed org output (marker .complete) is kept; a partial one is refused, never silently reused.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
@@ -20,7 +20,7 @@ SUBJ_BASE="/C=US/ST=California/L=San Francisco"
 umask 077
 
 # newkey <file>: ECDSA P-256 private key, PKCS#8 PEM
-newkey() { openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1" 2>/dev/null; }
+newkey() { openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1"; }
 
 # mkca <dir> <name> <domain> <file-prefix>: self-signed root CA -> <dir>/<prefix>.<domain>-cert.pem + <dir>/priv_sk
 mkca() {
@@ -38,12 +38,13 @@ mkca() {
 issue() {
   local cacert="$1" cakey="$2" key="$3" cert="$4" subj="$5" ext="$6" tmp
   tmp=$(mktemp -d)
+  # shellcheck disable=SC2064 # expand $tmp now: the trap runs after the locals are gone
+  trap "rm -rf '$tmp'" RETURN
   newkey "$key"
   openssl req -new -key "$key" -subj "$SUBJ_BASE$subj" -out "$tmp/r.csr"
   printf '%b\n' "$ext" >"$tmp/e.cnf"
   openssl x509 -req -in "$tmp/r.csr" -CA "$cacert" -CAkey "$cakey" -set_serial "0x$(openssl rand -hex 16)" \
-    -days "$DAYS" -sha256 -extfile "$tmp/e.cnf" -out "$cert" 2>/dev/null
-  rm -rf "$tmp"
+    -days "$DAYS" -sha256 -extfile "$tmp/e.cnf" -out "$cert" 2>"$tmp/err" || die "issuing $cert failed: $(cat "$tmp/err")"
   openssl verify -CAfile "$cacert" "$cert" >/dev/null || die "issued cert $cert does not verify"
 }
 
@@ -90,7 +91,9 @@ identity() {
 # bootstrap_org <root> <domain> <kind>: kind = peer | orderer
 bootstrap_org() {
   local root="$1" d="$2" kind="$3" node
-  [ -f "$root/msp/config.yaml" ] && return 0
+  [ -f "$root/.complete" ] && return 0
+  # a partial run (failed or interrupted) must not pass as complete; keys are never deleted automatically
+  [ ! -e "$root" ] || die "$root exists but its bootstrap did not complete; remove it and run again"
   mkdir -p "$root"
   mkca "$root/ca" ca "$d"
   mkca "$root/tlsca" tlsca "$d"
@@ -111,6 +114,7 @@ bootstrap_org() {
     issue "$root/tlsca/tlsca.$d-cert.pem" "$root/tlsca/priv_sk" "$root/ca-tls/server.key" "$root/ca-tls/server.crt" \
       "/CN=ca.$d" "$TLS_EXT\nsubjectAltName=DNS:ca.$d,DNS:localhost,IP:127.0.0.1"
   fi
+  touch "$root/.complete"
 }
 
 # export_public <root> <domain> <exchange-root>: public MSP + consenter certs only
@@ -142,7 +146,7 @@ fi
 
 # self-check: no private key leaves the org, and every exported cert chains to the exported root
 if grep -rlE -e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' "$EXCHANGE_DIR/$org" >/dev/null 2>&1 ||
-  find "$EXCHANGE_DIR/$org" \( -name '*.key' -o -name priv_sk \) | grep -q .; then
+  [ -n "$(find "$EXCHANGE_DIR/$org" \( -name '*.key' -o -name priv_sk \) -print -quit)" ]; then
   die "private key found under $EXCHANGE_DIR/$org (bootstrap bug)"
 fi
 for ca in "$EXCHANGE_DIR/$org"/*/*/ca/ca.*-cert.pem; do
@@ -155,4 +159,5 @@ for ca in "$EXCHANGE_DIR/$org"/*/*/ca/ca.*-cert.pem; do
     openssl verify -CAfile "$x/tlsca/"tlsca.*-cert.pem "$c" >/dev/null || die "$c does not chain to the TLS CA"
   done < <(find "$x/orderers" -name server.crt 2>/dev/null)
 done
+chmod -R go+rX "$EXCHANGE_DIR/$org" # public material: readable by whoever runs configtxgen (umask 077 above)
 info "org-bootstrap $org: done (exchange/$org has public material only)"
