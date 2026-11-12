@@ -187,6 +187,7 @@ func sameOrigin(r *http.Request) bool {
 }
 
 func setCookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int) {
+	// #nosec G124 -- Secure is isHTTPS(r): forced on for TLS and tunnelled requests; the loopback http dev/e2e portal cannot carry Secure cookies
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true,
 		SameSite: http.SameSiteStrictMode, Secure: isHTTPS(r)})
 }

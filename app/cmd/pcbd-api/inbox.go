@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -269,7 +268,7 @@ func (p *portal) hasPartials(id, identity string) bool {
 		if !validID(bidder) {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(p.st.root, "partials", id, bidder, username(identity)+".json")); err == nil {
+		if p.st.exists("partials", id, bidder, username(identity)+".json") {
 			return true
 		}
 	}
@@ -296,8 +295,7 @@ func (p *portal) factsFor(u *user, t tenderState) facts {
 	case roleRegistrar:
 		if t.Status == "PUBLISHED" {
 			f.KeyRegistered = p.readAs(u, &struct{}{}, "GetOpeningKey", id)
-			_, err := os.Stat(filepath.Join(p.st.root, "shares", id, "public.json"))
-			f.SharesDealt = err == nil
+			f.SharesDealt = p.st.exists("shares", id, "public.json")
 		}
 	case roleBank:
 		for _, name := range p.readDirNames("requests", id) {

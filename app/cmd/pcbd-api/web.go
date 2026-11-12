@@ -40,8 +40,6 @@ var dhaka = time.FixedZone("+06", 6*3600) // Bangladesh has no daylight saving t
 
 func when(unix int64) string { return time.Unix(unix, 0).In(dhaka).Format("2 Jan 2006 15:04:05") }
 
-var clockNow = time.Now // the countdown text is computed server-side; portal.js keeps it ticking
-
 func countdownText(d time.Duration) string {
 	s := int64(d.Round(time.Second) / time.Second)
 	switch {

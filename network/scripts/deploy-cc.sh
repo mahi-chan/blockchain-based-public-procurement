@@ -32,7 +32,7 @@ cert_expiry_check
 # source hash and re-used: redeploying unchanged code keeps the package ID and the sequence, changed code gets a new image.
 if [ -n "${CC_IMAGE_REF:-}" ]; then
   # CD: a prebuilt image, pulled by digest; nothing is built here.
-  [[ "$CC_IMAGE_REF" =~ @sha256:[0-9a-f]{64}$ ]] || die "CC_IMAGE_REF must be pinned by digest (…@sha256:<64 hex>): $CC_IMAGE_REF"
+  [[ "$CC_IMAGE_REF" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || die "CC_IMAGE_REF must be ghcr.io/<path>@sha256:<64 hex>: $CC_IMAGE_REF"
   info "pulling $CC_IMAGE_REF"
   docker pull "$CC_IMAGE_REF" >/dev/null
   docker tag "$CC_IMAGE_REF" "procurechain-ccaas:$MODE"
