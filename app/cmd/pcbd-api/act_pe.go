@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -287,7 +286,7 @@ func runAmend(p *portal, u *user, id, _ string, in form) (confirmation, []fieldE
 }
 
 func runRegisterKey(p *portal, u *user, id, _ string, _ form) (confirmation, []fieldError, error) {
-	b, err := os.ReadFile(filepath.Join(p.st.root, "shares", id, "public.json")) // #nosec G304 -- id passed validID
+	b, err := p.st.readFile("shares", id, "public.json")
 	if err != nil {
 		return confirmation{}, nil, &statusError{http.StatusConflict, "The opening key of tender " + id + " was not dealt by this server, so it cannot be anchored here."}
 	}
