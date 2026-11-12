@@ -67,7 +67,7 @@ jobs:
           check HEALTH_PATH "$(get HEALTH_PATH)" '^/[A-Za-z0-9._~/-]*$' /healthz
           check HEALTH_TIMEOUT_S "$(get HEALTH_TIMEOUT_S)" '^[0-9]{1,4}$' 60
           check RUNTIME_SECRETS "$(get RUNTIME_SECRETS)" '^[A-Za-z_][A-Za-z0-9_]*([ ,]+[A-Za-z_][A-Za-z0-9_]*)*$' ""
-          app=$(printf '%s' "${GITHUB_REPOSITORY#*/}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_.-' '-')
+          app=$(printf '%s' "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_.-' '-')
           echo "APP=$app" >> "$GITHUB_ENV"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           # IMAGES: only the validated names are needed here (Dockerfiles matter at publish time).
@@ -177,6 +177,7 @@ jobs:
               sys.exit(f"RUNTIME_SECRETS: not set in environment {missing}, multi-line values (not supported) {multiline}")
           sys.stdout.write("".join(f"{k}={d[k]}\n" for k in want))
           print("Runtime secrets:", " ".join(want) or "none", file=sys.stderr)' > "$f"
+          # shellcheck disable=SC2029  # client-side expansion is intended
           ssh target "umask 077; d=\"\$HOME/.dotclaude-deploy/$APP-$ENVIRONMENT\"; mkdir -p \"\$d\" && cat > \"\$d/env.new\" && mv \"\$d/env.new\" \"\$d/env\"" < "$f"
           rm -f "$f"
 
@@ -186,6 +187,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
         run: |
+          # shellcheck disable=SC2029  # client-side expansion is intended
           if [ "$IMAGE_REF" != previous ]; then
             printf '%s' "$GH_TOKEN" | ssh target "docker login ghcr.io -u '$ACTOR' --password-stdin >/dev/null"
           fi
