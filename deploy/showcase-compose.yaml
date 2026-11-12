@@ -1,0 +1,39 @@
+# Showcase services on the home PC (portal + the two oracles). Images are pinned by digest by .cd/deploy.sh.
+# Host networking: the peers, IPFS and the oracles all listen on 127.0.0.1.
+name: pcbd-showcase
+
+x-hardened: &hardened
+  network_mode: host
+  read_only: true
+  user: "${SHOWCASE_UID:?}:${SHOWCASE_GID:?}"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+services:
+  portal:
+    <<: *hardened
+    image: ${PORTAL_IMAGE:?}
+    command: ["--listen", "127.0.0.1:8090", "--network", "/network", "--state", "/state", "--timescale", "showcase", "--bank-url", "https://127.0.0.1:8091"]
+    environment:
+      PCBD_VERSION: ${PCBD_VERSION:-}
+      PCBD_IPFS_API: http://127.0.0.1:5001
+    volumes:
+      - ${NETWORK_DIR:?}/organizations:/network/organizations:ro
+      - ${STATE_DIR:?}:/state
+  bank:
+    <<: *hardened
+    image: ${ORACLE_IMAGE:?}
+    command: ["bank", "--listen", "127.0.0.1:8091", "--network", "/network", "--as", "bb/bank1", "--state-dir", "/state/oracle", "--client-ca", "/client/ca.crt", "--allow-client", "pcbd-portal", "--perf-endorsers", "lged,bppa,cag"]
+    volumes:
+      - ${NETWORK_DIR:?}/organizations:/network/organizations:ro
+      - ${STATE_DIR}/oracle:/state/oracle
+      - ${STATE_DIR}/oracle-client:/client:ro
+  ibas:
+    <<: *hardened
+    image: ${ORACLE_IMAGE:?}
+    command: ["ibas", "--listen", "127.0.0.1:8092", "--network", "/network", "--as", "finance/ibas1", "--state-dir", "/state/oracle", "--client-ca", "/client/ca.crt", "--allow-client", "pcbd-portal"]
+    volumes:
+      - ${NETWORK_DIR:?}/organizations:/network/organizations:ro
+      - ${STATE_DIR}/oracle:/state/oracle
+      - ${STATE_DIR}/oracle-client:/client:ro
