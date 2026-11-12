@@ -17,13 +17,6 @@ func attr(n *html.Node, key string) (string, bool) {
 	return "", false
 }
 
-func walk(n *html.Node, f func(*html.Node)) {
-	f(n)
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		walk(c, f)
-	}
-}
-
 // pageProblems lists every accessibility and CSP-hygiene violation in an HTML page.
 func pageProblems(body string) []string {
 	doc, err := html.Parse(strings.NewReader(body))
