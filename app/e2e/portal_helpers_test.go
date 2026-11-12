@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -47,24 +48,46 @@ func buildBin(t *testing.T, root, pkg string) string {
 	return out
 }
 
-// startProc runs a long-lived process, keeps its output in .ci/artifacts/<log> and kills it when the test ends.
-func startProc(t *testing.T, root, log, bin string, args ...string) {
+// lockedBuf is a bytes.Buffer that can be read while the process still writes to it.
+type lockedBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
+// proc is a started long-lived process: exited closes when it ends, out holds what it printed.
+type proc struct {
+	exited chan struct{}
+	out    *lockedBuf
+}
+
+// startProc runs a long-lived process, keeps its output in .ci/artifacts/<log> and kills it when t ends
+// (pass the test that owns the process, not a short-lived subtest).
+func startProc(t *testing.T, root, log, bin string, args ...string) *proc {
 	t.Helper()
-	var buf bytes.Buffer
+	p := &proc{exited: make(chan struct{}), out: &lockedBuf{}}
 	cmd := exec.Command(bin, args...) // #nosec G204 -- binaries built by this test
 	cmd.Dir = root
-	cmd.Stdout, cmd.Stderr = &buf, &buf
+	cmd.Stdout, cmd.Stderr = p.out, p.out
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %s: %v", log, err)
 	}
+	go func() { _ = cmd.Wait(); close(p.exited) }()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		<-p.exited
 		dir := filepath.Join(root, ".ci", "artifacts")
 		if os.MkdirAll(dir, 0o750) == nil {
-			_ = os.WriteFile(filepath.Join(dir, log), buf.Bytes(), 0o600)
+			_ = os.WriteFile(filepath.Join(dir, log), []byte(p.out.String()), 0o600)
 		}
 	})
+	return p
 }
 
 type oracles struct{ BankURL, BankCA, ClientCert, ClientKey string }
@@ -196,10 +219,15 @@ func startPortal(t *testing.T, root, state string, o oracles) (base string, cred
 	}
 	addr := ln.Addr().String()
 	_ = ln.Close()
-	startProc(t, root, "e2e-portal.log", bin, "--listen", addr, "--network", filepath.Join(root, "network"), "--state", state, "--timescale", "demo",
+	pr := startProc(t, root, "e2e-portal.log", bin, "--listen", addr, "--network", filepath.Join(root, "network"), "--state", state, "--timescale", "demo",
 		"--bank-url", o.BankURL, "--bank-ca", o.BankCA, "--oracle-client-cert", o.ClientCert, "--oracle-client-key", o.ClientKey)
 	base = "http://" + addr
 	eventuallyFor(t, 60*time.Second, "portal healthz", func() error {
+		select {
+		case <-pr.exited:
+			t.Fatalf("portal exited before it was ready:\n%s", tail(pr.out.String(), 40))
+		default:
+		}
 		resp, err := http.Get(base + "/healthz") // #nosec G107 -- loopback test server
 		if err != nil {
 			return err

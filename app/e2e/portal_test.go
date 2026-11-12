@@ -55,14 +55,11 @@ func portalJourney(t *testing.T, root string) {
 	}
 
 	state := filepath.Join(t.TempDir(), "state")
-	var base string
-	var creds map[string]string
-	step("start oracles and portal", func(t *testing.T) {
-		// IBAS pays only milestones approved from now on, not those of the earlier scenarios
-		o := startOracles(t, root, state, e.height(t, "bppa/Admin"))
-		base, creds = startPortal(t, root, state, o)
-		testPortalLogin(t, base, creds)
-	})
+	// not inside step(): the processes are killed when the test that started them ends, and they must outlive this step
+	// IBAS pays only milestones approved from now on, not those of the earlier scenarios
+	o := startOracles(t, root, state, e.height(t, "bppa/Admin"))
+	base, creds := startPortal(t, root, state, o)
+	testPortalLogin(t, base, creds)
 	as := func(identity string) *browser {
 		b := newBrowser(t, base)
 		b.login(identity, creds[identity])
