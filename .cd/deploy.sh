@@ -93,11 +93,11 @@ if [ -n "$fail" ]; then
     # a chaincode-only change that fails any check is blamed on the chaincode
     if [ "$fail" = ledger ] || [ "$fail" = chaincode ] || [ "$app_changed" = 0 ]; then
       if [ "$cc_changed" = 1 ] && [ -n "$prev_cc" ]; then
-        cc_deploy "$prev_cc" && { rolled+=(chaincode); running_cc=$prev_cc; result=rolled-back; } || { echo "chaincode rollback FAILED" >&2; rb_failed=1; }
+        cc_deploy "$prev_cc" && { rolled+=(chaincode); running_cc=$prev_cc; result="rolled-back"; } || { echo "chaincode rollback FAILED" >&2; rb_failed=1; }
       fi
     fi
     if [ "$app_changed" = 1 ] && [ "$fail" != chaincode ]; then # on a chaincode failure the apps were never touched
-      if compose_up "$prev_portal" "$prev_oracle"; then rolled+=(portal oracle); running_portal=$prev_portal running_oracle=$prev_oracle; result=rolled-back; else echo "portal/oracle rollback FAILED" >&2; rb_failed=1; fi
+      if compose_up "$prev_portal" "$prev_oracle"; then rolled+=(portal oracle); running_portal=$prev_portal running_oracle=$prev_oracle; result="rolled-back"; else echo "portal/oracle rollback FAILED" >&2; rb_failed=1; fi
     fi
     [ "$rb_failed" = 0 ] || result=failed # half-rolled-back: the next run redoes everything
     if [ "$result" = rolled-back ]; then
