@@ -5,7 +5,8 @@
 # CD (.cd/deploy.sh) reads showcase.env from here and runs the same deploy/showcase-compose.yaml; this script reuses
 # that compose file and history.json, it does not duplicate the deploy logic. Nothing here downloads anything:
 # cloudflared must be installed by the owner (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
-# Test hooks: PCBD_NETWORK_DIR (network checkout), CLOUDFLARED (binary name), TUNNEL_WAIT_S.
+# Test hooks: PCBD_NETWORK_DIR (network checkout), CLOUDFLARED (binary name), TUNNEL_WAIT_S, PCBD_BIN (pcbd CLI).
+# Markers in the home dir: network.built (channel+enroll+chaincode done), .registered (parties registered).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -20,10 +21,8 @@ USAGE="usage: showcase.sh start|stop|status|link|reset [--yes]|reset-passwords|s
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
-# tunnel_url: first quick-tunnel URL in the cloudflared output on stdin.
-tunnel_url() { grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | head -1; }
-# parse_env <file> <key>: value of KEY=value (parsed, never sourced).
-parse_env() { grep -E "^$2=" "$1" | tail -1 | sed -E "s/^$2=//; s/^[\"']//; s/[\"']\$//"; }
+# tunnel_url: first quick-tunnel URL in the cloudflared output on stdin (its own API host is not a tunnel).
+tunnel_url() { { grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' || true; } | { grep -v '^https://api\.' || true; } | head -1; }
 
 cloudflared_missing() {
   command -v "$CLOUDFLARED" >/dev/null 2>&1 && return 1
@@ -49,7 +48,7 @@ write_env() {
   chmod 600 "$HOME_DIR/showcase.env"
 }
 
-net_containers() { docker ps -aq --filter name=pcbd.bd --filter name=procurechain-ccaas; }
+net_containers() { docker ps -aq --filter name=pcbd.bd --filter name=procurechain-ccaas --filter name=couchdb.bppa; }
 
 # compose <args>: the showcase compose project with the images CD last deployed (or the local builds).
 compose() {
@@ -79,28 +78,44 @@ oracle_client_cert() { # throw-away client CA; its key is deleted at once (as sc
 bring_up_network() {
   local ids
   ids=$(net_containers)
-  if [ -n "$ids" ]; then
+  if [ -f "$HOME_DIR/network.built" ] && [ -n "$ids" ]; then
     # shellcheck disable=SC2086
     docker start $ids >/dev/null
     return
   fi
+  # never completed here (or removed outside this script): rebuild from scratch, and register the parties again
+  rm -f "$HOME_DIR/network.built" "$HOME_DIR/.registered"
+  "$NET/network.sh" down
   "$NET/network.sh" up
   "$NET/network.sh" channel
   "$NET/network.sh" enroll
   "$NET/network.sh" deploy showcase
+  touch "$HOME_DIR/network.built"
+}
+
+# register_party <args for pcbd invoke>: "already registered" counts as done, so a failed start can be resumed.
+register_party() {
+  local out
+  if out=$("$PCBD_BIN" --as bppa/registrar1 invoke "$@" 2>&1); then return 0; fi
+  case "$out" in *"already registered"*) return 0 ;; esac
+  printf '%s\n' "$out" >&2
+  return 1
 }
 
 register_parties() { # once per ledger: the PE allow-list entry and the five bidders (as scripts/demo.sh)
   [ -f "$HOME_DIR/.registered" ] && return 0
   (cd "$ROOT/app" && go build -o bin/pcbd ./cmd/pcbd)
-  local pc="$ROOT/app/bin/pcbd" n id cert fp
+  PCBD_BIN=${PCBD_BIN:-$ROOT/app/bin/pcbd}
+  local n id cert fp
   export PCBD_NETWORK="$NET" PCBD_SECRETS="$HOME_DIR/cli-secrets"
-  "$pc" --as bppa/registrar1 invoke RegisterProcuringEntity LGEDMSP >/dev/null
+  register_party RegisterProcuringEntity LGEDMSP
   for n in 1 2 3 4 5; do
     id="B00$n"
-    cert=$(ls "$NET/organizations/peerOrganizations/bppa.pcbd.bd/users/bidder$n@bppa.pcbd.bd/msp/signcerts/"*.pem | head -1)
+    cert=""
+    for cert in "$NET/organizations/peerOrganizations/bppa.pcbd.bd/users/bidder$n@bppa.pcbd.bd/msp/signcerts/"*.pem; do break; done
+    [ -f "$cert" ] || die "no certificate for bppa/bidder$n (did 'network.sh enroll' run?)"
     fp=$(openssl x509 -in "$cert" -outform DER | sha256sum | cut -c1-64)
-    "$pc" --as bppa/registrar1 invoke RegisterBidder "$id" "$(printf 'REG-%s' "$id" | sha256sum | cut -c1-64)" "$fp" >/dev/null
+    register_party RegisterBidder "$id" "$(printf 'REG-%s' "$id" | sha256sum | cut -c1-64)" "$fp"
   done
   touch "$HOME_DIR/.registered"
 }
@@ -114,7 +129,14 @@ wait_health() {
   die "the portal did not become healthy within 120 s (docker compose -f $COMPOSE logs portal)"
 }
 
-tunnel_running() { [ -s "$STATE/tunnel.pid" ] && kill -0 "$(cat "$STATE/tunnel.pid")" 2>/dev/null; }
+# tunnel_running: the pid file names a live cloudflared (not a stale pid that the OS gave to another process).
+tunnel_running() {
+  local pid comm
+  [ -s "$STATE/tunnel.pid" ] || return 1
+  pid=$(cat "$STATE/tunnel.pid")
+  comm=$(cat "/proc/$pid/comm" 2>/dev/null) || return 1
+  [ "$comm" = "$(basename "$CLOUDFLARED")" ]
+}
 
 cmd_link() {
   ensure_home
@@ -140,7 +162,7 @@ cmd_link() {
 cmd_start() {
   cloudflared_missing && return 1
   local t
-  for t in docker jq openssl curl peer; do command -v "$t" >/dev/null 2>&1 || die "'$t' not found in PATH (see docs/IMPLEMENTATION_PLAN.md, Phase 0)"; done
+  for t in docker jq openssl curl peer go sha256sum; do command -v "$t" >/dev/null 2>&1 || die "'$t' not found in PATH (see docs/IMPLEMENTATION_PLAN.md, Phase 0)"; done
   ensure_home
   write_env
   docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon"
@@ -150,19 +172,12 @@ cmd_start() {
   if [ ! -f "$STATE/accounts.json" ]; then
     (cd "$ROOT/app" && go run ./cmd/pcbd-api accounts init --state "$STATE")
   fi
-  if [ ! -s "$STATE/deploy/history.json" ]; then
-    docker build -q -t procurechain-portal:local -f "$ROOT/app/portal.Dockerfile" "$ROOT/app" >/dev/null
-    docker build -q -t procurechain-oracle:local -f "$ROOT/app/oracle.Dockerfile" "$ROOT/app" >/dev/null
+  if [ ! -s "$STATE/deploy/history.json" ]; then # before the first CD deploy: local images (deploy.sh handles a missing history)
+    docker image inspect procurechain-portal:local >/dev/null 2>&1 || docker build -q -t procurechain-portal:local -f "$ROOT/app/portal.Dockerfile" "$ROOT/app" >/dev/null
+    docker image inspect procurechain-oracle:local >/dev/null 2>&1 || docker build -q -t procurechain-oracle:local -f "$ROOT/app/oracle.Dockerfile" "$ROOT/app" >/dev/null
   fi
   compose up -d
   wait_health
-  if [ ! -s "$STATE/deploy/history.json" ]; then
-    mkdir -p "$STATE/deploy"
-    chmod 700 "$STATE/deploy"
-    (umask 077 && jq -n --argjson at "$(date +%s)" \
-      '[{SHA:"local", Environment:"staging", Result:"started", Images:{portal:"procurechain-portal:local", oracle:"procurechain-oracle:local", chaincode:""}, Chaincode:{}, DeployedAt:$at, RolledBack:[]}]' \
-      >"$STATE/deploy/history.json")
-  fi
   echo "portal: $APP (local)"
   cmd_link
 }
@@ -174,7 +189,7 @@ cmd_status() {
   p=$(grep -c '^peer0\.' <<<"$names" || true)
   echo "orderers up: $o of 7, peers up: $p of 6"
   for p in portal bank ibas; do
-    grep -q "pcbd-showcase-$p" <<<"$names" && echo "$p: up" || echo "$p: not running"
+    if grep -q "pcbd-showcase-$p" <<<"$names"; then echo "$p: up"; else echo "$p: not running"; fi
   done
   echo "healthz: $(curl -sS --max-time 5 "$APP/healthz" 2>/dev/null || echo unreachable)"
   if tunnel_running; then echo "tunnel: $(tunnel_url <"$STATE/tunnel.log" || echo starting)"; else echo "tunnel: no tunnel"; fi
@@ -184,7 +199,7 @@ cmd_status() {
 cmd_stop() {
   if tunnel_running; then kill "$(cat "$STATE/tunnel.pid")" 2>/dev/null || true; fi
   rm -f "$STATE/tunnel.pid"
-  compose stop
+  compose stop || echo "warning: compose stop failed; continuing" >&2
   local ids
   ids=$(net_containers)
   # shellcheck disable=SC2086
@@ -194,6 +209,7 @@ cmd_stop() {
 
 cmd_reset() {
   local yes=0 answer=""
+  case "$STATE" in /?*/state) ;; *) die "refusing to reset: unsafe state path $STATE" ;; esac
   [ "${1:-}" != --yes ] || yes=1
   if [ "$yes" != 1 ]; then
     echo "This DELETES the showcase ledger, every account, session, bid salt and share in $HOME_DIR."
@@ -202,7 +218,7 @@ cmd_reset() {
   fi
   cmd_stop
   "$NET/network.sh" down
-  case "$STATE" in */state) rm -rf "$STATE" "$HOME_DIR/cli-secrets" "$HOME_DIR/account-sheet.txt" "$HOME_DIR/.registered" ;; *) die "refusing to delete $STATE" ;; esac
+  rm -rf "$STATE" "$HOME_DIR/cli-secrets" "$HOME_DIR/account-sheet.txt" "$HOME_DIR/.registered" "$HOME_DIR/network.built"
   echo "reset done; run 'showcase.sh start' again"
 }
 
@@ -212,13 +228,8 @@ cmd_reset_passwords() {
 }
 
 cmd_selftest() {
-  local f
   [ "$(printf '%s\n' 'INF |  https://quiet-fox-1234.trycloudflare.com  |' | tunnel_url)" = https://quiet-fox-1234.trycloudflare.com ] || die "tunnel_url: sample 1"
-  [ "$(printf '%s\n' 'x https://api.trycloudflare.com/tunnel' 'y https://a-b-c.trycloudflare.com' | tunnel_url)" = https://api.trycloudflare.com ] || die "tunnel_url: sample 2"
-  f=$(mktemp)
-  printf 'A=1\nB="two"\nB="three"\n' >"$f"
-  [ "$(parse_env "$f" A)" = 1 ] && [ "$(parse_env "$f" B)" = three ] || { rm -f "$f"; die "parse_env"; }
-  rm -f "$f"
+  [ "$(printf '%s\n' 'x Post "https://api.trycloudflare.com/tunnel"' 'y https://a-b-c.trycloudflare.com' | tunnel_url)" = https://a-b-c.trycloudflare.com ] || die "tunnel_url: sample 2"
   echo "selftest: ok"
 }
 

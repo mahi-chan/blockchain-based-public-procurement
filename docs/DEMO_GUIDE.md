@@ -79,7 +79,8 @@ their own key on a smart card or HSM and sign in the browser or a wallet; the po
 
 ## 5. Plan B
 
-- **Tunnel down or URL stale**: `scripts/showcase.sh link` (restarts it and prints the new URL); or screen share of
+- **Tunnel down or URL stale**: `scripts/showcase.sh link` prints the current URL. If that link is dead, run
+  `scripts/showcase.sh stop` and `scripts/showcase.sh start` for a fresh tunnel and URL; or screen share of
   `http://127.0.0.1:8090`.
 - **Network broken**: `scripts/showcase.sh reset --yes && scripts/showcase.sh start` (about 6 min; this deletes the
   ledger and all accounts, so hand out the new sheet). Without `--yes` it asks you to type `RESET`.
