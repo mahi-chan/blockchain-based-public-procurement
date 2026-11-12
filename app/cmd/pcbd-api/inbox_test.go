@@ -92,6 +92,40 @@ func TestTasksFor(t *testing.T) {
 	}
 }
 
+func TestTasksForSimulateBids(t *testing.T) {
+	const act = "Add simulated competing bids"
+	pub := tenderState{TenderID: "T1", Status: "PUBLISHED", ClosingAt: 2000, PEMSP: "LGEDMSP", MinBidders: 3}
+	other := pub
+	other.PEMSP = "BPPAMSP"
+	closed := pub
+	closed.Status = "CLOSED"
+	for _, c := range []struct {
+		name string
+		who  string
+		t    tenderState
+		f    facts
+		now  int64
+		want bool
+	}{
+		{"pe1 below minimum", "lged/pe1", pub, facts{CommittedBids: 2}, 1000, true},
+		{"minimum met", "lged/pe1", pub, facts{CommittedBids: 3}, 1000, false},
+		{"after closing time", "lged/pe1", pub, facts{}, 2000, false},
+		{"closed tender", "lged/pe1", closed, facts{}, 1000, false},
+		{"another entity's tender", "lged/pe1", other, facts{}, 1000, false},
+		{"bidder", "bppa/bidder1", pub, facts{}, 1000, false},
+		{"tec", "lged/tec1", pub, facts{}, 1000, false},
+	} {
+		if got := has(tasksFor(entryOf(c.who), ownMSP(c.who), c.t, c.f, c.now, showcase), act); got != c.want {
+			t.Errorf("%s: present=%v, want %v", c.name, got, c.want)
+		}
+	}
+	for _, tk := range tasksFor(entryOf("lged/pe1"), "LGEDMSP", pub, facts{}, 1000, showcase) {
+		if tk.Action == act && tk.Href != "/act/simulate/T1" {
+			t.Fatal(tk)
+		}
+	}
+}
+
 func TestTasksForTimesAndHrefs(t *testing.T) {
 	pub := tenderState{TenderID: "T1", Status: "PUBLISHED", ClosingAt: 2000}
 	got := tasksFor(entryOf("lged/pe1"), "LGEDMSP", pub, facts{}, 1990, showcase)
