@@ -1,6 +1,6 @@
 module procurechain
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/hyperledger/fabric-chaincode-go/v2 v2.3.1-0.20260831054443-83a556592560
