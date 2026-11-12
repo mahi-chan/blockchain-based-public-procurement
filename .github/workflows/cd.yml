@@ -1,0 +1,220 @@
+# CD pipeline (dotclaude template). Stages: prepare → publish (image to ghcr.io) → staging → production.
+# CI (.github/workflows/ci.yml, workflow "CI") stays the only place that tests code. CD starts only after CI passes on
+# the default branch, and only for that exact commit; a manual deploy is refused for a commit CI hasn't passed on it.
+#   Automatic: CI green on main → image <sha> built once and pushed → staging (+ health/smoke, auto-rollback) →
+#              production too if .cd/config PRODUCTION_AUTO=true.
+#   Manual:    Actions → CD → Run workflow (or `project.py deploy <name> <env> <sha|previous>`):
+#              promote a version to production, redeploy one, or roll back. Never rebuilds.
+# Images: ghcr.io/<owner>/<repo>:<full commit sha> (or .../<repo>/<name>:<sha> per .cd/config IMAGES), deployed by digest. No "latest" tag is ever pushed or deployed.
+# Settings: .cd/config (app), GitHub environments "staging"/"production" (server, port, URL, secrets). See docs in the
+# dotclaude repo: docs/CD.md.
+name: CD
+# The run name records what was deployed where; production promotion checks it to find versions that passed staging.
+run-name: CD ${{ inputs.environment || 'staging' }} ${{ inputs.version || github.event.workflow_run.head_sha }}
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to deploy to
+        type: choice
+        options: [staging, production]
+        default: staging
+      version:
+        description: Full commit SHA of a version CI passed on main (its image is reused), or "previous" to roll back
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare
+    # Automatic runs: only a successful CI run on a push/dispatch in this repo (never a fork).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read          # look up CI runs and earlier staging deploys
+    outputs:
+      version: ${{ steps.what.outputs.version }}
+      target: ${{ steps.what.outputs.target }}
+      publish: ${{ steps.what.outputs.publish }}
+      production_auto: ${{ steps.cfg.outputs.production_auto }}
+      runner: ${{ steps.cfg.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read .cd/config (parsed safely, never sourced)
+        id: cfg
+        run: |
+          get() {
+            grep -E "^[[:space:]]*$1[[:space:]]*=" .cd/config 2>/dev/null | tail -n 1 | tr -d '\r' \
+              | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^"(.*)"$/\1/' || true
+          }
+          auto=$(get PRODUCTION_AUTO)
+          [ "$auto" = true ] || auto=false
+          echo "production_auto=$auto" >> "$GITHUB_OUTPUT"
+          # DEPLOY_RUNNER: comma-separated runner labels; each is validated, so the JSON below can't be broken or injected.
+          labels=$(get DEPLOY_RUNNER)
+          json=""
+          IFS=, read -ra arr <<< "${labels:-ubuntu-latest}"
+          for l in "${arr[@]}"; do
+            l=$(printf '%s' "$l" | tr -d '[:space:]')
+            printf '%s\n' "$l" | grep -Eq '^[A-Za-z0-9_.-]+$' || { echo "::error::.cd/config: invalid DEPLOY_RUNNER label"; exit 1; }
+            json="$json${json:+,}\"$l\""
+          done
+          echo "runner=[$json]" >> "$GITHUB_OUTPUT"
+      - name: Decide what to deploy
+        id: what
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          IN_ENV: ${{ inputs.environment }}
+          IN_VERSION: ${{ inputs.version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$EVENT" = workflow_run ]; then
+            echo "CI passed on $RUN_SHA; publishing it and deploying to staging."
+            { echo "version=$RUN_SHA"; echo "target=staging"; echo "publish=true"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version=$(printf '%s' "$IN_VERSION" | tr -d '[:space:]')
+          if [ "$version" != previous ]; then
+            if ! printf '%s' "$version" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "::error::version must be a full 40-character commit SHA or \"previous\"."; exit 1
+            fi
+            passed=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f head_sha="$version" -f branch="$DEFAULT_BRANCH" -f status=success --jq '.total_count')
+            if [ "${passed:-0}" -eq 0 ]; then
+              echo "::error::CI hasn't passed for $version on $DEFAULT_BRANCH. Only tested versions can be deployed."; exit 1
+            fi
+            if [ "$IN_ENV" = production ]; then
+              # A CD run named "CD staging <sha>" whose Staging job succeeded passed staging's health and smoke checks.
+              staged=0
+              for run in $(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/cd.yml/runs" -f status=success -f per_page=100 \
+                  --jq ".workflow_runs[] | select(.display_title == \"CD staging $version\") | .id"); do
+                staged=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" \
+                  --jq '[.jobs[] | select((.name | startswith("Staging")) and .conclusion == "success")] | length')
+                if [ "${staged:-0}" -gt 0 ]; then break; fi
+              done
+              if [ "${staged:-0}" -eq 0 ]; then
+                echo "::error::$version was never deployed to staging successfully. Deploy it to staging first."; exit 1
+              fi
+            fi
+          fi
+          echo "Manual deploy of $version to $IN_ENV (no rebuild)."
+          { echo "version=$version"; echo "target=$IN_ENV"; echo "publish=false"; } >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish image
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write        # push to ghcr.io with the job's own short-lived token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.version }}   # the exact commit CI tested
+      - name: Build and push ghcr.io/<owner>/<repo>[/<name>]:<sha>
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          get() {
+            grep -E "^[[:space:]]*$1[[:space:]]*=" .cd/config 2>/dev/null | tail -n 1 | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//' | tr -d '\r"' || true
+          }
+          bad() { echo "::error::.cd/config: $1"; exit 1; }
+          base="ghcr.io/${GITHUB_REPOSITORY,,}"
+          specs=()   # one image per entry: name|dockerfile|context|target
+          images=""; [ -f .cd/config ] && images=$(get IMAGES)
+          if [ -z "$images" ]; then
+            dockerfile=Dockerfile; context=.
+            if [ -f .cd/config ]; then
+              v=$(get DOCKERFILE); if [ -n "$v" ]; then dockerfile=$v; fi
+              v=$(get DOCKER_CONTEXT); if [ -n "$v" ]; then context=$v; fi
+            fi
+            case "$dockerfile/$context" in *..*) echo "::error::DOCKERFILE/DOCKER_CONTEXT must stay inside the repo"; exit 1 ;; esac
+            if [ ! -f "$dockerfile" ]; then echo "::error::No $dockerfile; CD deploys a container image (project.py cd-setup adds one)."; exit 1; fi
+            specs+=("|$dockerfile|$context|")
+          else
+            set -f   # no globbing of config words
+            for e in $images; do
+              name=${e%%=*}; rest=${e#*=}
+              [ "$rest" != "$e" ] || bad "IMAGES entry must be name=Dockerfile:context[:target]"
+              IFS=: read -r df ctx tgt extra <<< "$rest"
+              printf '%s\n' "$name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$' || bad "invalid IMAGES name"
+              for p in "$df" "$ctx"; do
+                printf '%s\n' "$p" | grep -Eq '^[A-Za-z0-9_.][A-Za-z0-9_./-]*$' || bad "invalid IMAGES path for $name"
+              done
+              printf '%s\n' "$tgt" | grep -Eq '^([A-Za-z0-9_][A-Za-z0-9_.-]*)?$' || bad "invalid IMAGES target for $name"
+              [ -z "$extra" ] || bad "IMAGES entry $name has too many ':' parts"
+              case "$df/$ctx" in *..*) bad "IMAGES paths must stay inside the repo" ;; esac
+              [ -f "$df" ] || bad "IMAGES: no Dockerfile $df for $name"
+              case " ${specs[*]%%|*} " in *" $name "*) bad "IMAGES name $name is used twice" ;; esac
+              specs+=("$name|$df|$ctx|$tgt")
+            done
+            set +f
+          fi
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null
+          for spec in "${specs[@]}"; do
+            IFS='|' read -r name dockerfile context target <<< "$spec"
+            image=$base${name:+/$name}
+            if docker manifest inspect "$image:$VERSION" >/dev/null 2>&1; then
+              echo "::notice::$image:$VERSION already exists (re-run); not rebuilding."
+              continue
+            fi
+            args=(); if [ -n "$target" ]; then args+=(--target "$target"); fi
+            docker build -f "$dockerfile" -t "$image:$VERSION" "${args[@]}" \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$VERSION" "$context"
+            docker push -q "$image:$VERSION"
+          done
+          docker logout ghcr.io >/dev/null
+
+  staging:
+    name: Staging
+    needs: [prepare, publish]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.target == 'staging' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: staging
+      version: ${{ needs.prepare.outputs.version }}
+      runner: ${{ needs.prepare.outputs.runner }}
+    secrets: inherit
+    permissions:
+      contents: read
+      packages: read
+
+  production:
+    name: Production
+    needs: [prepare, staging]
+    # Manual promotion, or automatic after staging when PRODUCTION_AUTO=true in .cd/config.
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      (needs.prepare.outputs.target == 'production' ||
+       (needs.prepare.outputs.production_auto == 'true' && needs.staging.result == 'success'))
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: production
+      version: ${{ needs.prepare.outputs.version }}
+      runner: ${{ needs.prepare.outputs.runner }}
+    secrets: inherit
+    permissions:
+      contents: read
+      packages: read

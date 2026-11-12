@@ -1,0 +1,219 @@
+# Deploy one version to one environment (dotclaude CD template). Called by cd.yml for staging, production and
+# rollbacks; this is the single deployment interface, so every environment deploys the same way.
+#   inputs:  environment (staging|production), version (full commit SHA, or "previous" = roll back one version)
+#   target:  .cd/deploy.sh if the repo has one (any platform), otherwise a Docker host over SSH (.cd/remote.sh).
+# GitHub environment settings (Settings → Environments → <env>):
+#   variables: DEPLOY_HOST, DEPLOY_USER, DEPLOY_PORT (default 22), DEPLOY_KNOWN_HOSTS (output of `ssh-keyscan <host>`),
+#              HOST_PORT (server port the container is published on, 127.0.0.1 only), APP_URL (public URL, optional)
+#   secrets:   DEPLOY_SSH_KEY (private key of DEPLOY_USER), plus the names listed in .cd/config RUNTIME_SECRETS
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      runner:                       # JSON array of runner labels, from .cd/config DEPLOY_RUNNER (validated by cd.yml)
+        type: string
+        default: '["ubuntu-latest"]'
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.version }}
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: 20
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.APP_URL }}
+    concurrency:                    # one deploy per environment at a time; a running deploy is never cancelled, but a newer
+                                    # queued deploy to the same environment replaces an older queued one
+      group: deploy-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read                # the server pulls the image with this job's short-lived token
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      VERSION: ${{ inputs.version }}
+      APP_URL: ${{ vars.APP_URL }}
+    steps:
+      - name: Only from the default branch
+        # Environment branch policies enforce this too; this also holds where they couldn't be created.
+        if: github.ref_name != github.event.repository.default_branch
+        run: |
+          echo "::error::Deploys run only from ${{ github.event.repository.default_branch }}, not ${{ github.ref_name }}."; exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}   # automatic deploys use the tested commit's .cd/ files
+      - name: Read .cd/config (parsed safely, never sourced)
+        run: |
+          get() {
+            grep -E "^[[:space:]]*$1[[:space:]]*=" .cd/config 2>/dev/null | tail -n 1 | tr -d '\r' \
+              | sed -E "s/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/" || true
+          }
+          check() {   # name value regex default
+            if [ -z "$2" ]; then echo "$1=$4" >> "$GITHUB_ENV"
+            elif printf '%s\n' "$2" | grep -Eq "$3"; then echo "$1=$2" >> "$GITHUB_ENV"
+            else echo "::error::.cd/config: invalid $1"; exit 1; fi
+          }
+          check APP_PORT "$(get APP_PORT)" '^[0-9]{2,5}$' 8000
+          check HEALTH_PATH "$(get HEALTH_PATH)" '^/[A-Za-z0-9._~/-]*$' /healthz
+          check HEALTH_TIMEOUT_S "$(get HEALTH_TIMEOUT_S)" '^[0-9]{1,4}$' 60
+          check RUNTIME_SECRETS "$(get RUNTIME_SECRETS)" '^[A-Za-z_][A-Za-z0-9_]*([ ,]+[A-Za-z_][A-Za-z0-9_]*)*$' ""
+          app=$(printf '%s' "${GITHUB_REPOSITORY#*/}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_.-' '-')
+          echo "APP=$app" >> "$GITHUB_ENV"
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          # IMAGES: only the validated names are needed here (Dockerfiles matter at publish time).
+          names=""; images=$(get IMAGES)
+          set -f   # no globbing of config words
+          for e in $images; do
+            n=${e%%=*}
+            printf '%s\n' "$n" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$' || { echo "::error::.cd/config: invalid IMAGES name"; exit 1; }
+            names="$names $n"
+          done
+          set +f
+          if [ -n "$names" ] && [ ! -f .cd/deploy.sh ]; then
+            echo "::error::IMAGES needs a .cd/deploy.sh (remote.sh deploys one container)"; exit 1
+          fi
+          echo "IMAGE_NAMES=${names# }" >> "$GITHUB_ENV"
+
+      - name: Resolve the image digest (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          if [ "$VERSION" = previous ]; then
+            echo "IMAGE_REF=previous" >> "$GITHUB_ENV"; echo "Rolling $ENVIRONMENT back to its previous version."; exit 0
+          fi
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null
+          resolve() {   # image-without-tag -> IMAGE@digest on stdout
+            local d
+            d=$(docker buildx imagetools inspect "$1:$VERSION" --format '{{json .Manifest}}' | jq -r '.digest') || true
+            if ! printf '%s' "$d" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+              echo "::error::No published image $1:$VERSION. Only versions CD published after a green CI run can be deployed." >&2; return 1
+            fi
+            echo "$1@$d"
+          }
+          if [ -z "$IMAGE_NAMES" ]; then
+            ref=$(resolve "$IMAGE") || { docker logout ghcr.io >/dev/null; exit 1; }
+            echo "IMAGE_REF=$ref" >> "$GITHUB_ENV"
+          else
+            refs=""
+            for n in $IMAGE_NAMES; do
+              ref=$(resolve "$IMAGE/$n") || { docker logout ghcr.io >/dev/null; exit 1; }
+              v=$(printf '%s' "$n" | tr 'a-z-' 'A-Z_')
+              echo "IMAGE_REF_$v=$ref" >> "$GITHUB_ENV"
+              refs="$refs $ref"
+            done
+            echo "IMAGE_REF=${refs# }" >> "$GITHUB_ENV"   # all refs, space-separated (summary only; scripts use IMAGE_REF_<NAME>)
+            ref=${refs# }
+          fi
+          docker logout ghcr.io >/dev/null
+          echo "Deploying $ref ($VERSION) to $ENVIRONMENT"
+
+      - name: Deploy with the project's .cd/deploy.sh
+        if: hashFiles('.cd/deploy.sh') != ''
+        env:
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}   # for your platform's CLI/API; set it in the environment
+          GH_TOKEN: ${{ github.token }}               # lets the script pull private ghcr.io images (docker login -u "$ACTOR")
+          ACTOR: ${{ github.actor }}
+        run: |
+          if [ "$IMAGE_REF" = previous ]; then echo "::error::.cd/deploy.sh targets handle rollback by version: deploy an older SHA instead."; exit 1; fi
+          bash .cd/deploy.sh
+
+      - name: Set up SSH to the Docker host
+        if: hashFiles('.cd/deploy.sh') == ''
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ vars.DEPLOY_HOST }}
+          USER_: ${{ vars.DEPLOY_USER }}
+          PORT_: ${{ vars.DEPLOY_PORT }}
+          HOST_PORT: ${{ vars.HOST_PORT }}
+        run: |
+          missing=()
+          for v in SSH_KEY:DEPLOY_SSH_KEY KNOWN_HOSTS:DEPLOY_KNOWN_HOSTS HOST:DEPLOY_HOST USER_:DEPLOY_USER HOST_PORT:HOST_PORT; do
+            n=${v%%:*}
+            if [ -z "${!n}" ]; then missing+=("${v#*:}"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Environment '$ENVIRONMENT' is missing: ${missing[*]} (Settings → Environments, or project.py cd-secrets)."; exit 1
+          fi
+          printf '%s\n' "$HOST" | grep -Eq '^[A-Za-z0-9.-]+$' || { echo "::error::invalid DEPLOY_HOST"; exit 1; }
+          printf '%s\n' "$USER_" | grep -Eq '^[a-z_][a-z0-9_-]*$' || { echo "::error::invalid DEPLOY_USER"; exit 1; }
+          printf '%s\n' "$HOST_PORT" | grep -Eq '^[0-9]{2,5}$' || { echo "::error::invalid HOST_PORT"; exit 1; }
+          printf '%s\n' "${PORT_:-22}" | grep -Eq '^[0-9]{1,5}$' || { echo "::error::invalid DEPLOY_PORT"; exit 1; }
+          d="$HOME/.ssh"; mkdir -p "$d"; chmod 700 "$d"
+          (umask 077; printf '%s\n' "$SSH_KEY" > "$d/deploy_key"; printf '%s\n' "$KNOWN_HOSTS" > "$d/known_hosts")
+          printf 'Host target\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile %s/deploy_key\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s/known_hosts\n  BatchMode yes\n  ConnectTimeout 20\n  LogLevel ERROR\n' \
+            "$HOST" "$USER_" "${PORT_:-22}" "$d" "$d" > "$d/config"
+          echo "HOST_PORT=$HOST_PORT" >> "$GITHUB_ENV"
+          ssh target true || { echo "::error::Can't SSH to $USER_@$HOST (check the key, DEPLOY_KNOWN_HOSTS and the firewall)."; exit 1; }
+
+      - name: Send the runtime secrets named in RUNTIME_SECRETS (values never printed)
+        if: hashFiles('.cd/deploy.sh') == ''
+        env:
+          ALL_SECRETS: ${{ toJSON(secrets) }}   # visible to this step only; only the listed names reach the server
+        run: |
+          f="$RUNNER_TEMP/runtime.env"; (umask 077; : > "$f")
+          # Build the file first: on any error nothing is sent, so the server keeps its current env file.
+          printf '%s' "$ALL_SECRETS" | python3 -c '
+          import json, os, re, sys
+          d = json.load(sys.stdin)
+          want = [w for w in re.split(r"[\s,]+", os.environ["RUNTIME_SECRETS"]) if w]
+          reserved = [w for w in want if w.upper().startswith(("DEPLOY_", "GITHUB_"))]
+          if reserved:
+              sys.exit(f"RUNTIME_SECRETS: deploy credentials never go into the app: {reserved}")
+          missing = [w for w in want if w not in d]
+          multiline = [w for w in want if w in d and "\n" in d[w]]
+          if missing or multiline:
+              sys.exit(f"RUNTIME_SECRETS: not set in environment {missing}, multi-line values (not supported) {multiline}")
+          sys.stdout.write("".join(f"{k}={d[k]}\n" for k in want))
+          print("Runtime secrets:", " ".join(want) or "none", file=sys.stderr)' > "$f"
+          ssh target "umask 077; d=\"\$HOME/.dotclaude-deploy/$APP-$ENVIRONMENT\"; mkdir -p \"\$d\" && cat > \"\$d/env.new\" && mv \"\$d/env.new\" \"\$d/env\"" < "$f"
+          rm -f "$f"
+
+      - name: Deploy on the Docker host (health check, automatic rollback on failure)
+        if: hashFiles('.cd/deploy.sh') == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          if [ "$IMAGE_REF" != previous ]; then
+            printf '%s' "$GH_TOKEN" | ssh target "docker login ghcr.io -u '$ACTOR' --password-stdin >/dev/null"
+          fi
+          rc=0
+          ssh target bash -s -- deploy "$APP" "$ENVIRONMENT" "$IMAGE_REF" "$HOST_PORT" "$APP_PORT" "$HEALTH_PATH" "$HEALTH_TIMEOUT_S" < .cd/remote.sh || rc=$?
+          ssh target "docker logout ghcr.io >/dev/null 2>&1" || true
+          exit $rc
+
+      - name: Smoke test (.cd/smoke.sh against APP_URL)
+        id: smoke
+        run: |
+          if [ ! -f .cd/smoke.sh ]; then echo "::notice::No .cd/smoke.sh; the server-side health check is the only check."; exit 0; fi
+          if [ -z "$APP_URL" ]; then echo "::warning::APP_URL isn't set for $ENVIRONMENT; skipping .cd/smoke.sh."; exit 0; fi
+          timeout 300 bash .cd/smoke.sh
+
+      - name: Roll back after a failed smoke test
+        if: failure() && steps.smoke.outcome == 'failure' && hashFiles('.cd/deploy.sh') == ''
+        run: |
+          echo "::error::Smoke test failed on $ENVIRONMENT; rolling back to the previous version."
+          ssh target bash -s -- rollback "$APP" "$ENVIRONMENT" "$HOST_PORT" "$APP_PORT" "$HEALTH_PATH" "$HEALTH_TIMEOUT_S" < .cd/remote.sh
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### $ENVIRONMENT: ${{ job.status }}"
+            echo "- version: \`$VERSION\`"
+            echo "- image: \`${IMAGE_REF:-not resolved}\`"
+            if [ -n "$APP_URL" ]; then echo "- url: $APP_URL"; fi
+            echo "- roll back: Actions → CD → Run workflow → $ENVIRONMENT, version \`previous\` (or an older SHA)"
+          } >> "$GITHUB_STEP_SUMMARY"
