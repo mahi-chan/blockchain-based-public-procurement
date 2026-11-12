@@ -21,6 +21,7 @@ type tenderState struct {
 	Method                 string   `json:"method"`
 	Status                 string   `json:"status"`
 	PEMSP                  string   `json:"peMSP"`
+	MinBidders             int      `json:"minBidders"`
 	WinnerBidderID         string   `json:"winnerBidderID"`
 	PerformanceSecurityRef string   `json:"performanceSecurityRef"`
 	ClosingAt              int64    `json:"closingAt"`
@@ -119,6 +120,9 @@ func tasksFor(e rosterEntry, msp string, t tenderState, f facts, now int64, ts t
 			}
 			if now >= t.ClosingAt-closeEarlySecond {
 				add("Close bidding", "/act/close/"+id, 0, t.ClosingAt+ts.Grace, false)
+			}
+			if e.Identity == "lged/pe1" && t.PEMSP == msp && now < t.ClosingAt && f.CommittedBids < t.MinBidders {
+				add("Add simulated competing bids", "/act/simulate/"+id, t.ClosingAt, 0, true)
 			}
 		case "AWARD_PROPOSED":
 			if t.OpenComplaints == 0 {
@@ -291,6 +295,10 @@ func (p *portal) factsFor(u *user, t tenderState) facts {
 		}
 		if t.Status == "PUBLISHED" {
 			f.KeyRegistered = p.readAs(u, &struct{}{}, "GetOpeningKey", id)
+		}
+	case rolePE:
+		if t.Status == "PUBLISHED" {
+			f.CommittedBids = p.committedBids(u, id)
 		}
 	case roleRegistrar:
 		if t.Status == "PUBLISHED" {

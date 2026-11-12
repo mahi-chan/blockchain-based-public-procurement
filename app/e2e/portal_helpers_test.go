@@ -3,7 +3,7 @@
 package e2e
 
 import (
-	"bytes"
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -25,7 +25,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -48,46 +47,53 @@ func buildBin(t *testing.T, root, pkg string) string {
 	return out
 }
 
-// lockedBuf is a bytes.Buffer that can be read while the process still writes to it.
-type lockedBuf struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuf) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
-
-// proc is a started long-lived process: exited closes when it ends, out holds what it printed.
+// proc is a long-lived child process; exited closes when it ends and log is its output file.
 type proc struct {
 	exited chan struct{}
-	out    *lockedBuf
+	log    string
 }
 
-// startProc runs a long-lived process, keeps its output in .ci/artifacts/<log> and kills it when t ends
-// (pass the test that owns the process, not a short-lived subtest).
+// startProc runs a long-lived process, streams its output to .ci/artifacts/<log> as it is produced (so a killed CI
+// job still leaves the log) and kills it when the test ends.
 func startProc(t *testing.T, root, log, bin string, args ...string) *proc {
 	t.Helper()
-	p := &proc{exited: make(chan struct{}), out: &lockedBuf{}}
+	dir := filepath.Join(root, ".ci", "artifacts")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, log), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- fixed artifact name
+	if err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(bin, args...) // #nosec G204 -- binaries built by this test
 	cmd.Dir = root
-	cmd.Stdout, cmd.Stderr = p.out, p.out
+	cmd.Stdout, cmd.Stderr = f, f
 	if err := cmd.Start(); err != nil {
+		_ = f.Close()
 		t.Fatalf("start %s: %v", log, err)
 	}
-	go func() { _ = cmd.Wait(); close(p.exited) }()
+	p := &proc{exited: make(chan struct{}), log: f.Name()}
+	go func() {
+		_ = cmd.Wait()
+		close(p.exited)
+	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		<-p.exited
-		dir := filepath.Join(root, ".ci", "artifacts")
-		if os.MkdirAll(dir, 0o750) == nil {
-			_ = os.WriteFile(filepath.Join(dir, log), []byte(p.out.String()), 0o600)
-		}
+		_ = f.Close()
 	})
 	return p
+}
+
+// failIfExited fails the test with the tail of the process log when the process has already ended.
+func (p *proc) failIfExited(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.exited:
+		out, _ := os.ReadFile(p.log) // #nosec G304 -- own artifact
+		t.Fatalf("%s exited early (port already in use?):\n%s", filepath.Base(p.log), tail(string(out), 15))
+	default:
+	}
 }
 
 type oracles struct{ BankURL, BankCA, ClientCert, ClientKey string }
@@ -141,8 +147,9 @@ func startOracles(t *testing.T, root, state string, startBlock uint64) oracles {
 
 	bin := buildBin(t, root, "pcbd-oracle")
 	common := []string{"--state-dir", odir, "--client-ca", filepath.Join(cdir, "ca.crt"), "--allow-client", "pcbd-portal", "--network", filepath.Join(root, "network")}
-	startProc(t, root, "e2e-portal-bank.log", bin, append([]string{"bank", "--listen", bankAddr, "--perf-endorsers", "lged,bppa,cag"}, common...)...)
-	startProc(t, root, "e2e-portal-ibas.log", bin, append([]string{"ibas", "--listen", ibasAddr, "--start-block", strconv.FormatUint(startBlock, 10)}, common...)...)
+	procs := map[string]*proc{}
+	procs["bank"] = startProc(t, root, "e2e-portal-bank.log", bin, append([]string{"bank", "--listen", bankAddr, "--perf-endorsers", "lged,bppa,cag"}, common...)...)
+	procs["ibas"] = startProc(t, root, "e2e-portal-ibas.log", bin, append([]string{"ibas", "--listen", ibasAddr, "--start-block", strconv.FormatUint(startBlock, 10)}, common...)...)
 
 	cert, err := tls.LoadX509KeyPair(o.ClientCert, o.ClientKey)
 	if err != nil {
@@ -151,6 +158,7 @@ func startOracles(t *testing.T, root, state string, startBlock uint64) oracles {
 	for name, addr := range map[string]string{"bank": bankAddr, "ibas": ibasAddr} {
 		pool := x509.NewCertPool()
 		eventuallyFor(t, 60*time.Second, name+" oracle healthz", func() error {
+			procs[name].failIfExited(t)
 			pemBytes, err := os.ReadFile(filepath.Join(odir, name+"-tls.crt"))
 			if err != nil {
 				return err
@@ -219,16 +227,13 @@ func startPortal(t *testing.T, root, state string, o oracles) (base string, cred
 	}
 	addr := ln.Addr().String()
 	_ = ln.Close()
-	pr := startProc(t, root, "e2e-portal.log", bin, "--listen", addr, "--network", filepath.Join(root, "network"), "--state", state, "--timescale", "demo",
+	portal := startProc(t, root, "e2e-portal.log", bin, "--listen", addr, "--network", filepath.Join(root, "network"), "--state", state, "--timescale", "demo",
 		"--bank-url", o.BankURL, "--bank-ca", o.BankCA, "--oracle-client-cert", o.ClientCert, "--oracle-client-key", o.ClientKey)
 	base = "http://" + addr
+	hc := &http.Client{Timeout: 3 * time.Second}
 	eventuallyFor(t, 60*time.Second, "portal healthz", func() error {
-		select {
-		case <-pr.exited:
-			t.Fatalf("portal exited before it was ready:\n%s", tail(pr.out.String(), 40))
-		default:
-		}
-		resp, err := http.Get(base + "/healthz") // #nosec G107 -- loopback test server
+		portal.failIfExited(t)
+		resp, err := hc.Get(base + "/healthz") // #nosec G107 -- loopback test server
 		if err != nil {
 			return err
 		}
@@ -246,6 +251,7 @@ type browser struct {
 	t        *testing.T
 	base     string
 	identity string
+	origin   string // Origin header of POSTs; empty means the portal's own
 	c        *http.Client
 }
 
@@ -272,7 +278,7 @@ func (b *browser) do(path string, v url.Values) (int, string) {
 		req, err = http.NewRequest("POST", b.base+path, strings.NewReader(v.Encode()))
 		if err == nil {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			req.Header.Set("Origin", b.base)
+			req.Header.Set("Origin", cmp.Or(b.origin, b.base))
 		}
 	}
 	if err != nil {
@@ -324,7 +330,7 @@ func (b *browser) tryLogin(user, pw string) (int, string) {
 		b.t.Fatal("login page has no csrf field")
 	}
 	code, body := b.do("/login", url.Values{"csrf": {html.UnescapeString(m[1])}, "next": {"/inbox"}, "username": {username(user)}, "password": {pw}})
-	if code == 200 {
+	if code == 200 && strings.Contains(body, `id="who"`) && strings.Contains(body, username(user)) { // the inbox of this account
 		b.identity = user
 	}
 	return code, body
@@ -334,8 +340,8 @@ func username(identity string) string { return strings.ReplaceAll(identity, "/",
 
 func (b *browser) login(user, pw string) {
 	b.t.Helper()
-	if code, body := b.tryLogin(user, pw); code != 200 {
-		b.t.Fatalf("login as %s: status %d: %s", user, code, problem(body))
+	if code, body := b.tryLogin(user, pw); code != 200 || b.identity != user {
+		b.t.Fatalf("login as %s: status %d, no session: %s", user, code, problem(body))
 	}
 }
 
@@ -366,6 +372,16 @@ func (b *browser) act(path string, v url.Values) (txIDs []string, body string) {
 	}
 	for _, m := range txidRe.FindAllStringSubmatch(body, -1) {
 		txIDs = append(txIDs, m[1])
+	}
+	return txIDs, body
+}
+
+// actTx is act for steps that must commit a transaction: the confirmation lists at least one transaction ID.
+func (b *browser) actTx(path string, v url.Values) (txIDs []string, body string) {
+	b.t.Helper()
+	txIDs, body = b.act(path, v)
+	if len(txIDs) == 0 {
+		b.t.Fatalf("%s POST %s: the confirmation lists no transaction ID", b.who(), path)
 	}
 	return txIDs, body
 }
