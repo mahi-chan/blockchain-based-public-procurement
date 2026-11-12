@@ -178,7 +178,7 @@ Each bid package is encrypted with a fresh AES-256-GCM key, and that key is encr
 | Oracle adapter | Bangladesh Bank (banks), Election Commission, RJSC, NBR, Finance Division | Sign external facts; the signed attestation is submitted as a transaction and verified by chaincode |
 | Client / gateway | e-GP back end, bidder app, audit console | Build proposals and submit through the Fabric Gateway |
 
-Procuring entities run peers but **not** orderers: they are the parties whose decisions are being checked, so ordering power sits with oversight bodies.
+Procuring entities run peers but **not** orderers: they are the parties whose decisions are being checked, so ordering power sits with oversight bodies. The running demonstration is a single-host scale-down (see `README.md`).
 
 ## Network topology
 
@@ -212,7 +212,7 @@ Endorsement policies decide whose peers must sign. Fabric's chaincode-level poli
 | Oracle facts (R4, R14, R16) | BPPA AND BCC; chaincode checks the oracle's signature | No unsigned external input |
 | COMPLAINT (R11, R12) | BPPA AND CAG | Appeals are recorded independently |
 
-In the prototype chaincode the key-level policy is implemented for TENDER records; award fields are kept inside the tender record, and a production version would move them to a separate AWARD key carrying the stricter policy.
+The chaincode sets these policies on separate TENDER, AWARD and COMPLAINT keys, so the award decision carries the stricter policy.
 
 
 # Consensus Mechanism
@@ -221,7 +221,7 @@ In the prototype chaincode the key-level policy is implemented for TENDER record
 
 1. **Insiders are the threat model.** Corruption means some node operators may act maliciously, not just crash. SmartBFT is Byzantine fault tolerant [17, 29]; Raft is not.
 2. **Deterministic finality.** A block is final once a quorum signs it. There are no forks, so an award or a bid timestamp, once committed, is legally certain.
-3. **Load is modest.** e-GP handled about one million tenders in its first fourteen years [5], roughly 75,000 a year. Even at ten transactions per tender life cycle and ten bids per tender, that is well under 0.1 transaction per second on average. Deadline-day peaks are therefore small, and BFT's all-to-all message overhead is affordable.
+3. **Load is modest.** e-GP handled about one million tenders in its first fourteen years [5], roughly 75,000 a year. Even at ten transactions per tender life cycle and ten bids per tender, that is well under 0.1 transaction per second on average. Deadline-day peaks are therefore small, and BFT's all-to-all message overhead is affordable. Measured on the single-host network, 20 concurrent bidders on one tender sustained about 53 transactions per second.
 4. **No token, low energy, native support.** Validators are known institutions, so no mining, staking or cryptocurrency is needed, and SmartBFT ships with Fabric v3 [18].
 
 ## Consensus flow (step by step)
@@ -400,7 +400,7 @@ Figure 7 shows how the actors and oracles interact with the chaincode over the l
 
 ## Implementation
 
-The rules are implemented in Go chaincode submitted with this report (`chaincode/`, contract `ProcureContract`, built on fabric-contract-api-go v2.2.4). Each rule ID R0–R17 is an exported function of the same name, and the code also provides queries including `GetInclusionProof` and `VerifyInclusion` for the bid seal. The 37 unit tests cover:
+The rules are implemented in Go chaincode submitted with this report (`chaincode/`, contract `ProcureContract`, built on fabric-contract-api-go v2.2.4). Each rule ID R0–R17 is an exported function of the same name, and the code also provides queries including `GetInclusionProof` and `VerifyInclusion` for the bid seal. The 93 test functions cover:
 - the full life cycle up to payment;
 - late, debarred and unregistered bidders;
 - commitment mismatch;
@@ -409,8 +409,7 @@ The rules are implemented in Go chaincode submitted with this report (`chaincode
 - complaints blocking the award;
 - deterministic tie-breaking and identical world state on replay.
 
-All tests pass with 83% statement coverage. The test ledger reproduces Fabric's rule that a transaction cannot read its own uncommitted writes, and it checks that failed transactions leave no state behind. The code was compiled and tested locally against an in-memory ledger; it has not been deployed to a live multi-organisation Fabric network.
-
+All tests pass with 85% statement coverage. The test ledger reproduces Fabric's rule that a transaction cannot read its own uncommitted writes, and it checks that failed transactions leave no state behind. The chaincode is deployed on a live Fabric 3.1.5 network (seven orderers, six peers, one host, TLS), and CI runs end-to-end tests against it covering every flag, the endorsement policies, the threshold opening and concurrent bidding.
 
 # Conclusion and Limitations
 
