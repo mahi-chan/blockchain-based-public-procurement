@@ -162,7 +162,6 @@ jobs:
         env:
           ALL_SECRETS: ${{ toJSON(secrets) }}   # visible to this step only; only the listed names reach the server
         run: |
-          # shellcheck disable=SC2029  # client-side expansion is intended
           f="$RUNNER_TEMP/runtime.env"; (umask 077; : > "$f")
           # Build the file first: on any error nothing is sent, so the server keeps its current env file.
           printf '%s' "$ALL_SECRETS" | python3 -c '
@@ -178,6 +177,7 @@ jobs:
               sys.exit(f"RUNTIME_SECRETS: not set in environment {missing}, multi-line values (not supported) {multiline}")
           sys.stdout.write("".join(f"{k}={d[k]}\n" for k in want))
           print("Runtime secrets:", " ".join(want) or "none", file=sys.stderr)' > "$f"
+          # shellcheck disable=SC2029  # client-side expansion is intended
           ssh target "umask 077; d=\"\$HOME/.dotclaude-deploy/$APP-$ENVIRONMENT\"; mkdir -p \"\$d\" && cat > \"\$d/env.new\" && mv \"\$d/env.new\" \"\$d/env\"" < "$f"
           rm -f "$f"
 
