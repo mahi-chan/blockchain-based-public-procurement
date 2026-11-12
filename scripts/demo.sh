@@ -262,7 +262,8 @@ say "LGED publishes tender DEMO-A (RFQ, estimate committed, bid security 10000, 
 publish DEMO-A 1000000 "$DOC_HASH_A"
 CLOSE_A=$LAST_CLOSING
 say "BPPA registrar anchors the SHA-256 of the DEMO-A opening key on chain (the PE cannot change or swap it)"
-reg_out=$(pc bppa/registrar1 opening register --tender DEMO-A --pub "$PUB_A")
+# LGED published on its own peer; retry until that block reaches the registrar's peer.
+for _ in 1 2 3 4 5; do reg_out=$(pc bppa/registrar1 opening register --tender DEMO-A --pub "$PUB_A") && break; sleep 2; done
 echo "    $reg_out"
 expect "$reg_out" "registered opening key sha256=$KEY_HASH_A" "register printed the keygen hash"
 expect "$(pc civil/public query GetOpeningKey DEMO-A | jq -r .sha256)" "$KEY_HASH_A" "opening key hash on chain equals the dealer's hash"
