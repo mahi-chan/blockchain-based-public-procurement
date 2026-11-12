@@ -1,21 +1,29 @@
 # TASKS — Topic 15: Public Procurement Transparency (ProcureChain-BD)
 
-Deadline: 5 Nov 2026 · Submit to kazi@cse.ku.ac.bd (subject: "MSc <student id>, <title>")
-Plan: ~/.claude/plans/home-bot13-downloads-assignment-pdf-i-n-encapsulated-eclipse.md
+Deadline: 5 Nov 2026 (PASSED; today is 9 Nov 2026, see Open questions) · Submit to kazi@cse.ku.ac.bd (subject: "MSc <student id>, <title>")
+Plan: docs/IMPLEMENTATION_PLAN.md (Phases 0–11)
 
 ## System status (2026-11-09)
-Phases 1–6 built; main runs live in CI on every push: full network up (7 SmartBFT orderers, 6 peers, 8 CAs), chaincode deploy + smoke, demo.sh end to end, e2e incl. BFT fault (2 orderers down) and load check, fuzzing, gosec/govulncheck/gitleaks/trivy. Security audit (2026-11-09, /cso + health review) → hardening batches, plan ~/.claude/plans/procurechain-hardening.md (decisions D1 3-of-5 opening over PE/BPPA/CAG/ACC/BCC, D2 bid privacy before opening, D3 per-org keys).
+Phases 1–9 are done. Phases 1–7 and 9 are on main; Phase 8 (end-to-end scenario tests, PR #21, branch impl/phase-8-e2e) is landing now.
+Phase 10 (this branch, docs/phase-10) updates the root README.md, chaincode/README.md and report sections 05, 06, 08.
+Phase 11 (optional design hardening) is not started.
+
+The system is a single-host Fabric 3.1.5 network in Docker: 8 organisations (8 CAs, TLS everywhere), 7 SmartBFT orderers
+(f = 2), 6 peers, chaincode as a service with mutual TLS. Keys are per-organisation (openssl, no cryptogen). The opening
+key is a 3-of-5 threshold over PE, BPPA, CAG, ACC and BCC. Public portal: `app/cmd/pcbd-api`, loopback by default.
+CI runs on every push: lint, unit tests (race, coverage floor 84%), fuzzing, gosec/govulncheck/gitleaks/trivy, then the
+live network with scripts/demo.sh, e2e tests, the BFT fault test and the load check.
 
 ## Done
+- Phases 1–7 and 9 on main (Phase 7 portal #18, Phase 9 perf #19, phantom-read fix #20, flaky KeyHash test fix #22)
+- Phase 10 (docs/phase-10): root README.md created (what runs, demo, portal, tests, CI, layout, scale-downs, known limits,
+  performance); chaincode/README.md gets a Deploy section; report §5 (scale-down pointer, key-level policy wording),
+  §6 (measured throughput sentence), §8 (deployed status, 93 test functions, 85% coverage). Report stays at 15 pages.
 - Tooling: Python venv ~/.venvs/procurechain (python-docx, pypandoc_binary/pandoc 3.9); Go 1.27.3 at ~/.local/go
 - Research + verified citations: report/research-notes.md (PPR 2025 now in force; CPI 2025 = 24, rank 150; TIB 2025 top-5% = 61.31%)
-- 8 diagrams rendered (fig3 sealed-bid dropped from the report for page budget; source kept)
-- Report sections 1–9 + references; build: `cd report && ~/.venvs/procurechain/bin/python build_docx.py`; page preview: `report/build/preview.sh` (15 pages)
+- Report sections 1–9 + references; build: `cd report && ~/.venvs/procurechain/bin/python build_docx.py`; page preview: `report/build/preview.sh`
 - Peer review, code review, prose scan of the report (see git history)
 - Private GitHub repo: https://github.com/mahi-chan/assignment
-- docs/IMPLEMENTATION_PLAN.md (Phases 0–11)
-- Phases 1–4 code merged after code + security review rounds (PRs #1–#3)
-- Merged hardening: B1 chaincode (PR #10), B3 network/ops (PR #11), CI download retries (PR #13); CI fault/fuzz/load (PR #9)
 
 ## Decisions (2026-11-05, enterprise defaults)
 - Fabric 3.1.5, Fabric CA 1.5.22; all images pinned to exact tags
@@ -24,39 +32,33 @@ Phases 1–6 built; main runs live in CI on every push: full network up (7 Smart
 - Production build uses real days; 1 day = 5 s only under `-tags demotime`
 - TLS everywhere incl. CAs; CA registrars limited to client identities with role,bidderId; generated secrets gitignored; host ports on 127.0.0.1
 - Go load generator for Phase 9 (no Node/Caliper)
+- Sealed bids: 3-of-5 opening (D1), bid privacy before opening (D2), per-org keys (D3)
 - Branch + PR per phase, code-reviewer + security-reviewer before merge; merging needs the user's OK
 
 ## In progress
 - PR impl/portal-g1 (2026-11-10): client portal group G1 "Foundation" (Tasks 1-6: showcasetime chaincode build, SubmitTx, state dir/roster/argon2id accounts, sessions/login/CSRF, GOV.UK-style layout + a11y test, custodial pool, /healthz); fast tests green, live check (plan Task 6 step 5, Docker target and `deploy showcase` smoke) not run; CI pending.
 - PR impl/portal-g2 (2026-11-10): client portal group G2 "Journey screens" (Tasks 7-13: internal/procure shared with the CLI, task inbox + tender + audit pages, action framework, PE/registrar/bidder/bank/committee actions, simulated competitors, System page); fast tests green, app coverage 87.1%; live walk-through (plan Task 13 step 6) and FinalizeEvaluation/ApproveAward endorser discovery not run; CI pending. Stacked on PR g1.
 - PR impl/portal-g3 (2026-11-10): client portal group G3 "Live journey" (Tasks 14-15: app/e2e/portal_helpers_test.go harness with mTLS oracles + cookie-jar browser, app/e2e/portal_test.go whole tender through HTTP as 14 separate accounts, wired into TestLiveNetworkAndDemo before the fault test); compile-checked (vet -tags integration,demotime) and fast tests green, never run live; expected 6-8 min of the 60 min CI budget (T closes ~150 s after publish, so the bid steps must finish within it); the plan's 4 tx IDs on the third share became 3 (only simulated B003-B005 auto-reveal). `PCBD_E2E_PORTAL_SMOKE=1 go test -tags integration -run TestPortalSmoke ./e2e/` checks login on a dev network. Stacked on PR g2.
-- PR #21 Phase 8 e2e scenarios (2026-11-09): live run passed locally (707 s) after the cross-peer sync fix; applying code-review fixes (closing-time margins, exact failure reasons in txFail, conflict retry, RegisterBidder errors, chain-relevant tamper check), then CI and merge. Phase 9 (PR #19) merged; flaky KeyHash test fix PR #22 awaits the user's OK to merge; Phase 10 docs PR in progress.
-- PR fix/ci-deploy-race-timeout (2026-11-09): main went red twice: deploy-cc.sh checked commit readiness on BPPA's peer before LGED's approval block reached it (now polls every approver's peer, ≤60 s); the CI template never exported INTEGRATION_TIMEOUT_MIN to go test (always 30 min; fixed in ~/dotclaude go/node/python templates + project copy; job gets +15 min), Phase 8 scenarios need >30 min on a 2-vCPU runner → 60.
-- PR #5 Phase 6 oracles + B4 (bank re-issue on amend, IBAS cursor, scheduled-amount payments, coi refuses redacted lists): CI green, security review APPROVE; code review running; then the user's OK to merge.
-- PR #12 B2 client (D1 3-of-5 defaults, reveal pre-check, read-conflict retry, price not in argv, wipe guard): gosec G404 fixed, main merged, CI running; needs review after #5 lands (demo.sh overlap).
-- PR #14 B5 CI: only secrets named in .ci/config INTEGRATION_SECRETS reach stage 5 (template in ~/dotclaude, uncommitted there). GitHub environments not used: private repos need a paid plan.
-- PR #15 D3 per-org key bootstrap (openssl per org, only public MSP parts in network/exchange/, cryptogen removed; live up/channel/enroll/deploy/smoke passed locally); needs CI + review. Known limit: CA signs with the org root (no intermediate); HSM documented, not built.
-- PR (docs/d1-opening-wording): report §4.4, plan and network README say 3-of-5 per D1; report still 15 pages.
-- PR impl/phase-8-e2e: Phase 8 scenario tests (app/e2e/scenario_*_test.go, `//go:build integration`, run inside TestLiveNetworkAndDemo after the demo, before the fault test): lifecycle, all 15 flags, roles, key-level and default policy, deadline edges, threshold opening, cert fingerprint, 5 concurrent bidders on one tender. Compile-checked only (vet); first live run is CI. Not covered: unregistered bidder (needs `enroll --bench`, not enrolled by the harness).
-- Phase 9 perf bench (branch impl/phase-9-perf, PR open): app/cmd/pcbd-bench + perf/ (live 7-orderer runs; summary.md). Finding: SubmitBid on one shared tender gets PHANTOM_READ_CONFLICT under concurrency (range scan of bids); decide whether to retry client-side or accept.
 
 ## Next
-- PR impl/phase-7-portal: pcbd-api (Phase 7) built, live-checked; start: `cd app && go run ./cmd/pcbd-api --network ../network --as civil/public` (demo.sh not changed, other PRs touch it); needs QA browser check + review.
-- Merge order: #5 → #12 (merge main, review) → #14, #15, docs PR
-- Phases 7–8, 10 (dashboard, more e2e tests, remaining doc fixes below)
-- You: report submission (name / student ID / teacher name, check .docx ≤15 pages, zip chaincode/, send email)
+- Report, next revision (not in Phase 10 scope): §4 and §5.4 do not yet describe rule R1b (opening-key registration, write-once) or the
+  COMPLAINT and AWARD key policies in full. §8 still says "R0–R17" but the code also has R0b, R0c, R1b, R14b, R18, R19.
+  The §5.4 R14 row and the plan's doc fixes (docs/IMPLEMENTATION_PLAN.md lines 64, 136–137, 366, 385) were not re-checked here.
+- Report submission: name / student ID / teacher name, check the .docx is ≤15 pages, zip chaincode/, send the email
+- Optional: remote showcase for the teacher (cloudflared quick tunnel + scripts/showcase.sh + docs/DEMO_GUIDE.md), awaiting the user's go-ahead to download cloudflared.
+- Phase 11 items are optional; pick any (11.3 endorsement clock check, 11.4 3-node IPFS, 11.5 DKG, 11.6 anchoring)
 
 ## Open questions
-- Opening-key trust anchor (PR #4 security re-review): `RegisterOpeningKey`/`GetOpeningKey` added to the chaincode (BPPA registrar, write-once, key policy BPPA AND CAG, `SubmitBid` needs it). `AmendTender` can no longer change the opening key; the registered hash is the trust anchor. Needs the live deploy to take effect, and the plan/report should mention rule R1b (Phase 10).
-- Known limit (accepted, PR #4 review): no proof that a bid package encrypts the committed bid, so a bidder can upload a garbage package and get a last look before deciding to reveal. Mitigation: bid-security forfeiture for unrevealed bids; future work: verifiable encryption / NIZK. No chaincode change in Phase 5.
-- Dealer split: keygen must run on a neutral organisation's machine and its copies be shredded (network/README.md); DKG is Task 11.5.
-- (Answered, live run) Award-stage txs do not need `--endorsers`: gateway discovery picks up the key-level policies.
-- Phase 10 doc fixes: docs/IMPLEMENTATION_PLAN.md lines 64, 136–137, 366, 385 (policies now 5 of 8, CA TLS on, no `-b admin:adminpw`); report §5.4 R14 row ("BPPA AND BCC") and "award fields kept inside the tender record" are out of date (R14 now needs the AWARD policy)
+- Deadline: the 5 Nov 2026 submission date has passed. Confirm the new submission date (and whether a late submission is accepted) with the user.
 - Name, student ID, course code/title for cover and email subject
 - Teacher's full name for "Submitted to"
 - Confirm "Computer Science and Engineering Discipline, Khulna University" wording
 - Course AI-use policy (add a disclosure line if required)
 - PPR 2025 day-counts (tender period, standstill, performance security) not verified; report marks them as configurable/illustrative
+- Opening-key trust anchor: the registered hash (R1b) is the trust anchor; the report must mention it (see Next).
+- Known limit (accepted): no proof that a bid package encrypts the committed bid, so a bidder can upload a garbage package and get a last look before deciding to reveal. Mitigation: bid-security forfeiture for unrevealed bids; future work: verifiable encryption / NIZK.
+- Dealer split: keygen runs on a neutral organisation's machine and its copies are shredded (network/README.md); DKG is Task 11.5.
+- Single host: all measured numbers are indicative and not capacity figures (perf/results/summary.md).
 
 ## Rubric checklist
 | Criterion | Where | Evidence |
@@ -66,6 +68,6 @@ Phases 1–6 built; main runs live in CI on every push: full network up (7 Smart
 | Design 15% | §3 | 3 comparison tables, Fig 1 architecture, Fig 2 data flow |
 | Crypto 10% | §4 | SHA-256 uses, ECDSA P-256, key table, threshold opening |
 | Network 10% | §5 | node table, Fig 3 topology, protocols, endorsement policies |
-| Consensus 10% | §6 | why BFT, 10-step flow, Fig 4, fault-tolerance table |
+| Consensus 10% | §6 | why BFT, 10-step flow, Fig 4, fault-tolerance table, measured load |
 | Data structure 10% | §7 | header/tx tables, world-state schema, Merkle uses, Fig 5 |
-| Smart contract 25% | §8 | Fig 6 state machine, R0–R17 rule table, oracle table, failure modes, Fig 7, code |
+| Smart contract 25% | §8 | Fig 6 state machine, R0–R17 rule table, oracle table, failure modes, Fig 7, deployed code |
