@@ -29,6 +29,7 @@ exit 0
 // deploy-cc.sh stub: records CC_IMAGE_REF, remembers the live chaincode, prints the lines the real script prints.
 const ccStub = `#!/bin/bash
 echo "deploy-cc $* CC_IMAGE_REF=$CC_IMAGE_REF" >>"$FAKE_DIR/calls.log"
+[ "${FAKE_CC_FAIL:-}" = all ] && { echo "ERROR: commit failed" >&2; exit 1; }
 echo "$CC_IMAGE_REF" >"$FAKE_DIR/cc.current"
 echo "==> chaincode label: procurechain_1.0_showcase_abc123"
 echo "==> committed sequence 2 (version 1.0); deploying sequence 3"
@@ -274,5 +275,126 @@ func TestTokenNeverPrinted(t *testing.T) {
 	log, _ := os.ReadFile(filepath.Join(e.dir, "calls.log"))
 	if strings.Contains(out, "secret-xyz") || strings.Contains(string(log), "secret-xyz") {
 		t.Error("GH_TOKEN leaked")
+	}
+}
+
+func (e *env) writeHistory(content string) {
+	e.t.Helper()
+	write(e.t, filepath.Join(e.dir, "state/deploy/history.json"), content, 0o600)
+}
+
+func TestFailedRunIsRetriedOnSameSHA(t *testing.T) {
+	e := setup(t, prevEntry())
+	if _, code := e.run("FAKE_CC_FAIL=all"); code != 1 {
+		t.Fatalf("first run exit %d", code)
+	}
+	if h := e.history(); h[0].Result != "failed" {
+		t.Fatalf("entry: %+v", h[0])
+	}
+	before, _ := e.count("deploy-cc")
+	out, code := e.run()
+	if code != 0 {
+		t.Fatalf("retry exit %d: %s", code, out)
+	}
+	if after, _ := e.count("deploy-cc"); after != before+1 {
+		t.Errorf("retry did not redeploy the chaincode (%d -> %d)", before, after)
+	}
+}
+
+func TestChaincodeOnlyChangeWithSmokeFailureRollsBackChaincode(t *testing.T) {
+	e := setup(t, prevEntry())
+	e.vars = append(e.vars, "IMAGE_REF_PORTAL="+digestA, "IMAGE_REF_ORACLE="+oracleA)
+	if _, code := e.run("FAKE_BAD="+ccB, "FAKE_HEALTH=smoke-fail"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	n, last := e.count("deploy-cc")
+	h := e.history()[0]
+	if n != 2 || !strings.HasSuffix(last, "CC_IMAGE_REF="+ccA) || strings.Join(h.RolledBack, ",") != "chaincode" || h.Result != "rolled-back" {
+		t.Errorf("deploy-cc %d %q, entry %+v", n, last, h)
+	}
+}
+
+func TestTamperedHistoryRefsAreNotRolledBackTo(t *testing.T) {
+	e := setup(t, nil)
+	e.writeHistory(`[{"SHA":"v1","Result":"deployed","Images":{"portal":"evil/x:latest","oracle":"` + oracleA + `","chaincode":"` + ccA + `"}}]`)
+	out, code := e.run("FAKE_BAD="+digestB, "FAKE_HEALTH=nonet")
+	if code != 1 || !strings.Contains(out, "nothing to roll back") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if _, last := e.count("docker compose"); strings.Contains(last, "evil") {
+		t.Errorf("rolled back to a tampered ref: %s", last)
+	}
+	if n, _ := e.count("docker pull evil"); n != 0 {
+		t.Error("pulled tampered ref")
+	}
+}
+
+func TestCorruptHistoryIsReplaced(t *testing.T) {
+	e := setup(t, nil)
+	e.writeHistory("{not json")
+	if out, code := e.run(); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if h := e.history(); len(h) != 1 || h[0].Result != "deployed" {
+		t.Errorf("history: %+v", h)
+	}
+}
+
+func TestRollbackThatStaysUnhealthyIsReported(t *testing.T) {
+	e := setup(t, prevEntry())
+	out, code := e.run("FAKE_BAD=ghcr.io", "FAKE_HEALTH=nonet")
+	if code != 1 || !strings.Contains(out, "STILL UNHEALTHY") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+func TestFailingChaincodeDeployLeavesAppsAlone(t *testing.T) {
+	e := setup(t, prevEntry())
+	if _, code := e.run("FAKE_CC_FAIL=all"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if n, _ := e.count("docker compose"); n != 0 {
+		t.Errorf("compose ran %d times after a failed chaincode deploy", n)
+	}
+	if h := e.history()[0]; h.Result != "failed" {
+		t.Errorf("entry: %+v", h)
+	}
+}
+
+func TestHistoryKeepsTwentyEntries(t *testing.T) {
+	e := setup(t, nil)
+	var parts []string
+	for i := 0; i < 25; i++ {
+		parts = append(parts, `{"SHA":"old","Result":"deployed","Images":{}}`)
+	}
+	e.writeHistory("[" + strings.Join(parts, ",") + "]")
+	if out, code := e.run(); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if h := e.history(); len(h) != 20 || h[0].SHA != "v2" {
+		t.Errorf("len %d first %s", len(h), h[0].SHA)
+	}
+}
+
+func TestUnchangedStackStillRunsComposeUp(t *testing.T) {
+	e := setup(t, prevEntry())
+	e.vars = append(e.vars, "IMAGE_REF_PORTAL="+digestA, "IMAGE_REF_ORACLE="+oracleA, "IMAGE_REF_CHAINCODE_SHOWCASE="+ccA)
+	if out, code := e.run(); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if n, _ := e.count("deploy-cc"); n != 0 {
+		t.Errorf("deploy-cc ran")
+	}
+	if n, _ := e.count("docker compose"); n != 1 {
+		t.Errorf("compose calls = %d, want 1", n)
+	}
+}
+
+func TestMissingSettingIsNamed(t *testing.T) {
+	e := setup(t, nil)
+	write(t, filepath.Join(e.dir, "showcase.env"), "NETWORK_DIR=/x\n", 0o600)
+	out, code := e.run()
+	if code != 1 || !strings.Contains(out, "STATE_DIR missing") {
+		t.Errorf("exit %d: %s", code, out)
 	}
 }

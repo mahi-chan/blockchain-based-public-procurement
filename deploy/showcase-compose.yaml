@@ -21,6 +21,7 @@ services:
     volumes:
       - ${NETWORK_DIR:?}/organizations:/network/organizations:ro
       - ${STATE_DIR:?}:/state
+      - ${STATE_DIR}/deploy:/state/deploy:ro # history.json is written only by .cd/deploy.sh; its refs drive rollbacks
   bank:
     <<: *hardened
     image: ${ORACLE_IMAGE:?}

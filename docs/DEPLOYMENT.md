@@ -52,6 +52,13 @@ A self-hosted runner executes workflow code on your PC: keep the repository priv
 - A breaking chaincode change (a changed data layout) cannot be rolled out over existing ledger state: it needs
   `showcase.sh reset` (spec section 10.2), which wipes the showcase ledger. Deploys never do that.
 
+## Trust notes
+
+- `$STATE_DIR/deploy` is mounted read-only into the portal; `.cd/deploy.sh` also ignores any history ref that is not
+  `ghcr.io/...@sha256:<digest>` when choosing rollback targets.
+- The portal container mounts all of `network/organizations` read-only: the custodial gateway holds every demo identity
+  by design (it signs for all 17 accounts), so the mount cannot be narrowed per service.
+
 ## Scalability
 
 The showcase runs the whole network on one PC; see spec section 7.8 for how the same images and the per-org peer
