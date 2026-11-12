@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +13,10 @@ import (
 )
 
 // stateDir is the 0700 directory that holds every piece of custodial state (account hashes, sessions, salts, shares).
-type stateDir struct{ root string }
+type stateDir struct {
+	root string
+	fs   *os.Root // every file access goes through it, so no path can leave the directory
+}
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -42,24 +46,43 @@ func openState(root string) (*stateDir, error) {
 	if fi.Mode().Perm() != 0o700 {
 		return nil, fmt.Errorf("state dir %s has mode %04o: run chmod 700 %s", root, fi.Mode().Perm(), root)
 	}
-	return &stateDir{root: root}, nil
+	fs, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("state dir: %w", err)
+	}
+	return &stateDir{root: root, fs: fs}, nil
 }
 
-// path joins validated elements below the state root; any element that fails validID is refused before any file access.
-func (s *stateDir) path(parts ...string) (string, error) {
+// relPath validates every element and joins them relative to the state root; nothing is touched on failure.
+func (s *stateDir) relPath(parts ...string) (string, error) {
 	for _, p := range parts {
 		if !validID(p) {
 			return "", fmt.Errorf("invalid identifier %q", p)
 		}
 	}
-	return filepath.Join(append([]string{s.root}, parts...)...), nil
+	return filepath.Join(parts...), nil
 }
 
-func (s *stateDir) rel(rel string) (string, error) { return s.path(strings.Split(rel, "/")...) }
+// path is relPath below the state root, as an absolute path for callers that need one (never for reads or writes here).
+func (s *stateDir) path(parts ...string) (string, error) {
+	rp, err := s.relPath(parts...)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(s.root, rp), nil
+}
+
+func (s *stateDir) readFile(parts ...string) ([]byte, error) {
+	rp, err := s.relPath(parts...)
+	if err != nil {
+		return nil, err
+	}
+	return s.fs.ReadFile(rp)
+}
 
 // writeJSON stores v at rel ("a/b.json", each element validated) atomically with mode 0600; parents get 0700.
 func (s *stateDir) writeJSON(rel string, v any) error {
-	p, err := s.rel(rel)
+	p, err := s.relPath(strings.Split(rel, "/")...)
 	if err != nil {
 		return err
 	}
@@ -67,11 +90,11 @@ func (s *stateDir) writeJSON(rel string, v any) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(p)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := s.fs.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	tmpName := filepath.Join(filepath.Dir(p), ".tmp-"+rand.Text())
+	tmp, err := s.fs.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -83,24 +106,17 @@ func (s *stateDir) writeJSON(rel string, v any) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Chmod(tmp.Name(), 0o600)
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), p)
+		err = s.fs.Rename(tmpName, p)
 	}
 	if err != nil {
-		_ = os.Remove(tmp.Name())
+		_ = s.fs.Remove(tmpName)
 	}
 	return err
 }
 
 // readJSON loads rel into v; a missing file returns an error satisfying errors.Is(err, os.ErrNotExist).
 func (s *stateDir) readJSON(rel string, v any) error {
-	p, err := s.rel(rel)
-	if err != nil {
-		return err
-	}
-	b, err := os.ReadFile(p) // #nosec G304 -- every element of p passed validID
+	b, err := s.readFile(strings.Split(rel, "/")...)
 	if err != nil {
 		return err
 	}

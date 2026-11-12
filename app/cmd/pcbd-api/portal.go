@@ -176,6 +176,7 @@ func (p *portal) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	setCookie(w, r, sessionCookie, id, int(absTimeout.Seconds()))
 	setCookie(w, r, loginCookie, "", -1)
+	// #nosec G710 -- localPath only returns a same-origin absolute path ("/x", never "//" or "\\")
 	http.Redirect(w, r, localPath(next), http.StatusSeeOther)
 }
 
