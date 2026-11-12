@@ -57,7 +57,7 @@ The tag also shortens `SkewGrace` (2 s) and `RevealWindow` (180 s). A `demotime`
 | `PCBD_ALLOW_DEMOTIME` | must be `1` for a `demotime` build to start; ignored by the production build |
 
 Startup fails if TLS is on and any of the three files is missing or unreadable. `Dockerfile` builds a static binary
-(pinned `golang:1.27.3-alpine3.24`, final `alpine:3.24.3`, non-root uid 10001); `--build-arg GO_TAGS=demotime`
+(pinned `golang:1.27.4-alpine3.24`, final `alpine:3.24.3`, non-root uid 10001); `--build-arg GO_TAGS=demotime`
 builds the demo image. `ccaas/metadata.json` and `ccaas/connection.json` are the package templates: the deploy
 tooling must replace the PEM placeholders in `connection.json` and set `address` before packaging.
 The chaincode server certificate's subject alternative names must include the host in `address` (`procurechain-ccaas`),
