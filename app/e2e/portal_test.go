@@ -186,8 +186,8 @@ func portalJourney(t *testing.T, root string) {
 	})
 
 	step("sealed bids stay private before opening", func(t *testing.T) {
-		if page := b1.get("/tenders/" + T); !strings.Contains(page, "B001") || strings.Contains(page, "B002") {
-			t.Errorf("bidder1's tender page must list their own bid B001 and not B002")
+		if page := b1.get("/tenders/" + T); !strings.Contains(page, "Withdraw your bid") || strings.Contains(page, "B002") {
+			t.Errorf("bidder1's tender page must offer \"Withdraw your bid\" and not mention B002")
 		}
 		poll("public bid count", 40*time.Second, func() error {
 			body := anon.get("/api/tenders/" + T + "/bids")

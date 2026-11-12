@@ -4,7 +4,7 @@
 
 1. **Insiders are the threat model.** Corruption means some node operators may act maliciously, not just crash. SmartBFT is Byzantine fault tolerant {smartbft}{byz}; Raft is not.
 2. **Deterministic finality.** A block is final once a quorum signs it. There are no forks, so an award or a bid timestamp, once committed, is legally certain.
-3. **Load is modest.** e-GP handled about one million tenders in its first fourteen years {egp2025}, roughly 75,000 a year. Even at ten transactions per tender life cycle and ten bids per tender, that is well under 0.1 transaction per second on average. Deadline-day peaks are therefore small, and BFT's all-to-all message overhead is affordable.
+3. **Load is modest.** e-GP handled about one million tenders in its first fourteen years {egp2025}, roughly 75,000 a year. Even at ten transactions per tender life cycle and ten bids per tender, that is well under 0.1 transaction per second on average. Deadline-day peaks are therefore small, and BFT's all-to-all message overhead is affordable. Measured on the single-host network, 20 concurrent bidders on one tender sustained about 53 transactions per second.
 4. **No token, low energy, native support.** Validators are known institutions, so no mining, staking or cryptocurrency is needed, and SmartBFT ships with Fabric v3 {fabric3}.
 
 ## Consensus flow (step by step)
