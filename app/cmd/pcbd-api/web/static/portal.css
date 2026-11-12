@@ -1,0 +1,42 @@
+/* GOV.UK-like: system fonts, 19px body, black on white, #1d70b8 links, yellow focus ring. */
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;font-size:19px;line-height:1.4;color:#0b0c0c;background:#fff}
+.wrap{max-width:960px;margin:0 auto;padding:0 15px}
+.skip{position:absolute;left:-999px;top:0;background:#ffdd00;color:#0b0c0c;padding:10px;z-index:10}
+.skip:focus{left:0}
+.site-header{background:#0b0c0c;color:#fff;border-bottom:10px solid #1d70b8;padding:10px 0}
+.site-header .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px}
+.site-name{margin:0;font-weight:700;font-size:1.1em}
+#who{margin:0;font-size:.9em}
+.signout{margin:0 0 0 auto}
+main{padding:20px 0 40px}
+h1{font-size:2em;margin:0 0 20px}
+h2{font-size:1.5em;margin:30px 0 10px}
+h3{font-size:1.2em}
+a{color:#1d70b8}
+a:visited{color:#4c2c92}
+a:focus,button:focus,input:focus,select:focus,textarea:focus{outline:3px solid #ffdd00;outline-offset:0;background-color:#ffdd00;color:#0b0c0c;box-shadow:0 -2px #ffdd00,0 4px #0b0c0c}
+.site-header a,.site-header button{color:#fff}
+.link-button{background:none;border:0;padding:0;font:inherit;text-decoration:underline;cursor:pointer;color:#fff}
+.button{display:inline-block;background:#00703c;color:#fff;border:0;padding:8px 14px;font:inherit;font-weight:700;box-shadow:0 2px 0 #002d18;cursor:pointer;text-decoration:none}
+.button:hover{background:#005a30}
+.field{margin-bottom:20px}
+.field label{display:block;font-weight:700;margin-bottom:5px}
+.field input,.field select,.field textarea{width:100%;max-width:25em;padding:6px;font:inherit;border:2px solid #0b0c0c}
+.field-error{border-left:5px solid #d4351c;padding-left:15px}
+.field-error input{border-color:#d4351c}
+.error-message{color:#d4351c;font-weight:700;margin:0 0 5px}
+#error-summary{border:5px solid #d4351c;padding:15px;margin-bottom:30px}
+#error-summary:focus{outline:3px solid #ffdd00}
+.summary-title{font-size:1.3em;font-weight:700;margin:0 0 10px}
+#error-summary ul{margin:0;padding-left:20px}
+#error-summary a{color:#d4351c;font-weight:700}
+.notice{border-left:10px solid #1d70b8;padding:10px 15px;background:#f3f2f1}
+.confirmation{border:5px solid #00703c;padding:15px;margin-bottom:20px}
+.confirmation dt{font-weight:700}
+.confirmation dd{margin:0 0 10px}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+table{border-collapse:collapse;width:100%}
+th,td{border-bottom:1px solid #b1b4b6;padding:8px 10px 8px 0;text-align:left;vertical-align:top}
+.site-footer{border-top:1px solid #b1b4b6;background:#f3f2f1;padding:15px 0;font-size:.9em;color:#505a5f}
+@media (max-width:600px){table{display:block;overflow-x:auto}}

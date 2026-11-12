@@ -38,6 +38,7 @@ services:
       # deploy-cc.sh sets 1 only for the demo build; main.go refuses to start a demotime build without it, so a demo
       # image cannot run by accident under `real` (the production image ignores it)
       PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
+      PCBD_ALLOW_SHOWCASETIME: ${PCBD_ALLOW_SHOWCASETIME:-}
     volumes:
       - ../organizations/ccaas-tls/bppa/server.key:/etc/ccaas/server.key:ro
       - ../organizations/ccaas-tls/bppa/server.crt:/etc/ccaas/server.crt:ro
@@ -56,6 +57,7 @@ services:
       # deploy-cc.sh sets 1 only for the demo build; main.go refuses to start a demotime build without it, so a demo
       # image cannot run by accident under `real` (the production image ignores it)
       PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
+      PCBD_ALLOW_SHOWCASETIME: ${PCBD_ALLOW_SHOWCASETIME:-}
     volumes:
       - ../organizations/ccaas-tls/bcc/server.key:/etc/ccaas/server.key:ro
       - ../organizations/ccaas-tls/bcc/server.crt:/etc/ccaas/server.crt:ro
@@ -74,6 +76,7 @@ services:
       # deploy-cc.sh sets 1 only for the demo build; main.go refuses to start a demotime build without it, so a demo
       # image cannot run by accident under `real` (the production image ignores it)
       PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
+      PCBD_ALLOW_SHOWCASETIME: ${PCBD_ALLOW_SHOWCASETIME:-}
     volumes:
       - ../organizations/ccaas-tls/cag/server.key:/etc/ccaas/server.key:ro
       - ../organizations/ccaas-tls/cag/server.crt:/etc/ccaas/server.crt:ro
@@ -92,6 +95,7 @@ services:
       # deploy-cc.sh sets 1 only for the demo build; main.go refuses to start a demotime build without it, so a demo
       # image cannot run by accident under `real` (the production image ignores it)
       PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
+      PCBD_ALLOW_SHOWCASETIME: ${PCBD_ALLOW_SHOWCASETIME:-}
     volumes:
       - ../organizations/ccaas-tls/acc/server.key:/etc/ccaas/server.key:ro
       - ../organizations/ccaas-tls/acc/server.crt:/etc/ccaas/server.crt:ro
@@ -110,6 +114,7 @@ services:
       # deploy-cc.sh sets 1 only for the demo build; main.go refuses to start a demotime build without it, so a demo
       # image cannot run by accident under `real` (the production image ignores it)
       PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
+      PCBD_ALLOW_SHOWCASETIME: ${PCBD_ALLOW_SHOWCASETIME:-}
     volumes:
       - ../organizations/ccaas-tls/civil/server.key:/etc/ccaas/server.key:ro
       - ../organizations/ccaas-tls/civil/server.crt:/etc/ccaas/server.crt:ro
@@ -128,6 +133,7 @@ services:
       # deploy-cc.sh sets 1 only for the demo build; main.go refuses to start a demotime build without it, so a demo
       # image cannot run by accident under `real` (the production image ignores it)
       PCBD_ALLOW_DEMOTIME: ${PCBD_ALLOW_DEMOTIME:-}
+      PCBD_ALLOW_SHOWCASETIME: ${PCBD_ALLOW_SHOWCASETIME:-}
     volumes:
       - ../organizations/ccaas-tls/lged/server.key:/etc/ccaas/server.key:ro
       - ../organizations/ccaas-tls/lged/server.crt:/etc/ccaas/server.crt:ro

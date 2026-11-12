@@ -35,3 +35,6 @@ app/cmd/pcbd-oracle/pcbd-oracle
 
 # CI artifacts (logs collected on failure)
 .ci/artifacts/
+
+# built binaries
+app/cmd/pcbd-api/pcbd-api

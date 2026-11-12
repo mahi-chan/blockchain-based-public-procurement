@@ -12,3 +12,5 @@ const (
 )
 
 const demoBuild = true
+
+const showcaseBuild = false

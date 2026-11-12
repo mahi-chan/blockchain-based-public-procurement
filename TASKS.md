@@ -36,9 +36,7 @@ live network with scripts/demo.sh, e2e tests, the BFT fault test and the load ch
 - Branch + PR per phase, code-reviewer + security-reviewer before merge; merging needs the user's OK
 
 ## In progress
-- Nothing. All planned phases (1–10) and the security-audit batches B1–B5 + D3 are merged on main with CI green (2026-11-10).
-  Last merges: PR #21 Phase 8 e2e scenarios (all 15 flags, roles, deadlines, endorsement policies, 3-of-5 opening, concurrent
-  bidders), PR #24 deploy approval race + CI integration timeout (60 min), this docs PR (Phase 10).
+- PR impl/portal-g1 (2026-11-10): client portal group G1 "Foundation" (Tasks 1-6: showcasetime chaincode build, SubmitTx, state dir/roster/argon2id accounts, sessions/login/CSRF, GOV.UK-style layout + a11y test, custodial pool, /healthz); fast tests green, live check (plan Task 6 step 5, Docker target and `deploy showcase` smoke) not run; CI pending.
 
 ## Next
 - Report, next revision (not in Phase 10 scope): §4 and §5.4 do not yet describe rule R1b (opening-key registration, write-once) or the
