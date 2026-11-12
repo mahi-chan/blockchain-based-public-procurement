@@ -15,7 +15,7 @@
 | Oracle adapter | Bangladesh Bank (banks), Election Commission, RJSC, NBR, Finance Division | Sign external facts; the signed attestation is submitted as a transaction and verified by chaincode |
 | Client / gateway | e-GP back end, bidder app, audit console | Build proposals and submit through the Fabric Gateway |
 
-Procuring entities run peers but **not** orderers: they are the parties whose decisions are being checked, so ordering power sits with oversight bodies.
+Procuring entities run peers but **not** orderers: they are the parties whose decisions are being checked, so ordering power sits with oversight bodies. The running demonstration is a single-host scale-down (see `README.md`).
 
 ## Network topology
 
@@ -49,4 +49,4 @@ Endorsement policies decide whose peers must sign. Fabric's chaincode-level poli
 | Oracle facts (R4, R14, R16) | BPPA AND BCC; chaincode checks the oracle's signature | No unsigned external input |
 | COMPLAINT (R11, R12) | BPPA AND CAG | Appeals are recorded independently |
 
-In the prototype chaincode the key-level policy is implemented for TENDER records; award fields are kept inside the tender record, and a production version would move them to a separate AWARD key carrying the stricter policy.
+The chaincode sets these policies on separate TENDER, AWARD and COMPLAINT keys, so the award decision carries the stricter policy.
