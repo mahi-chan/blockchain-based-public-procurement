@@ -37,7 +37,7 @@ page lists every event with its transaction ID, also for signed-out visitors.
 | 2 | `bppa/registrar1` registrar | "Anchor the opening key" | A neutral registrar pins the key hash on the ledger; bidders trust that, not the PE | Tx ID |
 | 2 | `bppa/bidder1` | "Submit a sealed bid", price in whole BDT; then "Ask your bank for the bid guarantee" | The price is sealed (commitment + encrypted package in IPFS); nobody, including the PE, can read it. The portal holds the salt (custodial gateway) | Confirmation; submitting twice shows "You already submitted a bid" |
 | 3 | `bppa/bidder2` (private window) | Same two steps with a different price | Second real competitor | Same |
-| 3 | `lged/pe1` | "Add simulated competing bids" (open `/act/simulate/T`; only the PE has it) | Three simulated competitors B003-B005 (95/104/109 % of the estimate) make the field realistic; only the PE adds them | Three bids and their guarantees recorded |
+| 3 | `lged/pe1` | "Add simulated competing bids" (in the inbox and on the tender page; only the PE has it) | Three simulated competitors B003-B005 (95/104/109 % of the estimate) make the field realistic; only the PE adds them | Three bids and their guarantees recorded |
 | 4 | `bb/bank1` bank officer | "Approve bid guarantee for B001", then for B002 | The bank oracle attests the guarantee; no tx ID is returned, the audit trail has it | Confirmation with oracle reference |
 | 5 | any bidder / `civil/monitor1` | Tender page before closing | Sealed bids are invisible before opening (no prices anywhere) | Only the bid count |
 | 4-5 | `lged/pe1` | "Close bidding" (appears 30 s before closing; closing is 3 min 20 s + 30 s after publishing) | The chaincode refuses early closing | Status CLOSED |
