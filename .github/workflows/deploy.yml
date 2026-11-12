@@ -67,7 +67,7 @@ jobs:
           check HEALTH_PATH "$(get HEALTH_PATH)" '^/[A-Za-z0-9._~/-]*$' /healthz
           check HEALTH_TIMEOUT_S "$(get HEALTH_TIMEOUT_S)" '^[0-9]{1,4}$' 60
           check RUNTIME_SECRETS "$(get RUNTIME_SECRETS)" '^[A-Za-z_][A-Za-z0-9_]*([ ,]+[A-Za-z_][A-Za-z0-9_]*)*$' ""
-          app=$(printf '%s' "${GITHUB_REPOSITORY#*/}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_.-' '-')
+          app=$(printf '%s' "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_.-' '-')
           echo "APP=$app" >> "$GITHUB_ENV"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           # IMAGES: only the validated names are needed here (Dockerfiles matter at publish time).
@@ -162,6 +162,7 @@ jobs:
         env:
           ALL_SECRETS: ${{ toJSON(secrets) }}   # visible to this step only; only the listed names reach the server
         run: |
+          # shellcheck disable=SC2029  # client-side expansion is intended
           f="$RUNNER_TEMP/runtime.env"; (umask 077; : > "$f")
           # Build the file first: on any error nothing is sent, so the server keeps its current env file.
           printf '%s' "$ALL_SECRETS" | python3 -c '
@@ -186,6 +187,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
         run: |
+          # shellcheck disable=SC2029  # client-side expansion is intended
           if [ "$IMAGE_REF" != previous ]; then
             printf '%s' "$GH_TOKEN" | ssh target "docker login ghcr.io -u '$ACTOR' --password-stdin >/dev/null"
           fi
