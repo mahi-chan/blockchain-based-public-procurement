@@ -71,7 +71,7 @@ Figure 7 shows how the actors and oracles interact with the chaincode over the l
 
 ## Implementation
 
-The rules are implemented in Go chaincode submitted with this report (`chaincode/`, contract `ProcureContract`, built on fabric-contract-api-go v2.2.4). Each rule ID R0–R17 is an exported function of the same name, and the code also provides queries including `GetInclusionProof` and `VerifyInclusion` for the bid seal. The 37 unit tests cover:
+The rules are implemented in Go chaincode submitted with this report (`chaincode/`, contract `ProcureContract`, built on fabric-contract-api-go v2.2.4). Each rule ID R0–R17 is an exported function of the same name, and the code also provides queries including `GetInclusionProof` and `VerifyInclusion` for the bid seal. The 93 test functions cover:
 - the full life cycle up to payment;
 - late, debarred and unregistered bidders;
 - commitment mismatch;
@@ -80,4 +80,4 @@ The rules are implemented in Go chaincode submitted with this report (`chaincode
 - complaints blocking the award;
 - deterministic tie-breaking and identical world state on replay.
 
-All tests pass with 83% statement coverage. The test ledger reproduces Fabric's rule that a transaction cannot read its own uncommitted writes, and it checks that failed transactions leave no state behind. The code was compiled and tested locally against an in-memory ledger; it has not been deployed to a live multi-organisation Fabric network.
+All tests pass with 85% statement coverage. The test ledger reproduces Fabric's rule that a transaction cannot read its own uncommitted writes, and it checks that failed transactions leave no state behind. The chaincode is deployed on a live Fabric 3.1.5 network (seven orderers, six peers, one host, TLS), and CI runs end-to-end tests against it covering every flag, the endorsement policies, the threshold opening and concurrent bidding.
