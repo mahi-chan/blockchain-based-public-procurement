@@ -35,7 +35,7 @@ type bankClient struct{ url, caFile, certFile, keyFile string }
 const bankTimeout = 150 * time.Second // the oracle waits for the commit on every peer
 
 func (b *bankClient) client() (*http.Client, error) {
-	ca, err := os.ReadFile(b.caFile)
+	ca, err := os.ReadFile(b.caFile) // #nosec G703 G304 -- operator-configured oracle CA path (flag), not request input
 	if err != nil {
 		return nil, fmt.Errorf("bank oracle CA: %w", err)
 	}
@@ -59,12 +59,13 @@ func (b *bankClient) post(path string, body any) (bankReceipt, error) {
 	raw, _ := json.Marshal(body)
 	ctx, cancel := context.WithTimeout(context.Background(), bankTimeout)
 	defer cancel()
+	// #nosec G704 -- b.url is the operator-configured bank oracle (mTLS-pinned client); path is a code constant
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.url+path, bytes.NewReader(raw))
 	if err != nil {
 		return bankReceipt{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := cl.Do(req)
+	resp, err := cl.Do(req) // #nosec G704 -- request built above from the operator-configured oracle URL
 	if err != nil {
 		return bankReceipt{}, err // connection trouble: the caller treats it as unavailable
 	}
@@ -139,8 +140,6 @@ func runGuaranteeApprove(p *portal, u *user, id, bidder string, _ form) (confirm
 	if err != nil {
 		return confirmation{}, nil, err
 	}
-	if path, err := p.st.path("requests", id, bidder+".json"); err == nil {
-		_ = os.Remove(path)
-	}
+	_ = p.st.remove("requests", id, bidder+".json")
 	return confirmation{Action: "Bid guarantee approved for " + bidder, TenderID: id, Notes: bankNotes(rc)}, nil, nil
 }

@@ -47,7 +47,7 @@ func init() {
 		}})
 	registerAction(&action{Name: "resolve", Title: "Decide a complaint", Roles: []string{rolePanel},
 		Fields: func(p *portal, u *user, id, sub string) ([]field, form) {
-			grounds, _ := os.ReadFile(filepath.Join(p.st.root, "complaints", id, sub+".txt")) // #nosec G304 -- id and sub passed validID
+			grounds, _ := p.st.readFile("complaints", id, sub+".txt")
 			text := string(grounds)
 			if text == "" {
 				text = "(The grounds text is not held by this server; only its hash is on the ledger.)"
@@ -93,7 +93,7 @@ func init() {
 }
 
 func (p *portal) milestoneEvidence(id, n string) (string, bool) {
-	b, err := os.ReadFile(filepath.Join(p.st.root, "milestones", id, n+".txt")) // #nosec G304 -- id and n passed validID
+	b, err := p.st.readFile("milestones", id, n+".txt")
 	return string(b), err == nil
 }
 
@@ -111,7 +111,7 @@ func (p *portal) simulatedIDs() map[string]bool {
 func (p *portal) storedPartials(id, bidder string) []opening.Partial {
 	var out []opening.Partial
 	for _, name := range p.readDirNames("partials", id, bidder) {
-		b, err := os.ReadFile(filepath.Join(p.st.root, "partials", id, bidder, name)) // #nosec G304 -- all elements passed validID
+		b, err := p.st.readFile("partials", id, bidder, name)
 		if err != nil {
 			continue
 		}
