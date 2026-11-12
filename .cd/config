@@ -1,0 +1,9 @@
+# CD settings (KEY=VALUE, parsed and validated by .github/workflows/cd.yml, never sourced).
+APP_PORT=8090
+HEALTH_PATH=/healthz
+HEALTH_TIMEOUT_S=120
+# Only the deploy jobs run on the home-PC runner (docs/DEPLOYMENT.md); build and publish stay on ubuntu-latest.
+DEPLOY_RUNNER=self-hosted,procurechain-staging
+IMAGES=portal=app/portal.Dockerfile:app oracle=app/oracle.Dockerfile:app chaincode=chaincode/Dockerfile:chaincode chaincode-showcase=chaincode/Dockerfile:chaincode:showcase
+RUNTIME_SECRETS=
+PRODUCTION_AUTO=false

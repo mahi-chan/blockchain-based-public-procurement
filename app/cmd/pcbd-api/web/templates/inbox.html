@@ -1,3 +1,19 @@
+{{define "tasklist"}}<table>
+<thead><tr><th scope="col">Task</th><th scope="col">Tender</th><th scope="col">When</th></tr></thead>
+<tbody>
+{{range .}}<tr>
+<td><a href="{{.Href}}">{{.Action}}</a></td>
+<td>{{if .TenderID}}<a href="/tenders/{{.TenderID}}">{{.Title}} ({{.TenderID}})</a>{{end}}</td>
+<td>{{if .AvailableAt}}available at {{when .AvailableAt}} ({{countdown .AvailableAt}}){{else if .DueAt}}due {{when .DueAt}} ({{countdown .DueAt}}){{end}}</td>
+</tr>
+{{end}}
+</tbody></table>{{end}}
 {{define "inbox"}}{{template "head" .}}
-<p>Your tasks for this account appear here.</p>
+{{with .Data}}
+<h2>Waiting for you</h2>
+{{if .Waiting}}{{template "tasklist" .Waiting}}{{else}}<p>Nothing is waiting for you.</p>{{end}}
+{{if .Optional}}<h2>Optional</h2>{{template "tasklist" .Optional}}{{end}}
+{{if .Upcoming}}<h2>Coming up</h2>{{template "tasklist" .Upcoming}}{{end}}
+{{end}}
+<p><a href="/">Public transparency portal</a> · <a href="/system">System status</a></p>
 {{template "foot" .}}{{end}}

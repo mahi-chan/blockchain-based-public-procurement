@@ -80,13 +80,35 @@ func (s *stateDir) readFile(parts ...string) ([]byte, error) {
 	return s.fs.ReadFile(rp)
 }
 
-// writeJSON stores v at rel ("a/b.json", each element validated) atomically with mode 0600; parents get 0700.
-func (s *stateDir) writeJSON(rel string, v any) error {
-	p, err := s.relPath(strings.Split(rel, "/")...)
+func (s *stateDir) exists(parts ...string) bool {
+	rp, err := s.relPath(parts...)
+	if err != nil {
+		return false
+	}
+	_, err = s.fs.Stat(rp)
+	return err == nil
+}
+
+func (s *stateDir) remove(parts ...string) error {
+	rp, err := s.relPath(parts...)
 	if err != nil {
 		return err
 	}
+	return s.fs.Remove(rp)
+}
+
+// writeJSON stores v at rel ("a/b.json", each element validated) atomically with mode 0600; parents get 0700.
+func (s *stateDir) writeJSON(rel string, v any) error {
 	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return s.writeFile(rel, b)
+}
+
+// writeFile is writeJSON for raw bytes (for example a complaint's grounds text).
+func (s *stateDir) writeFile(rel string, b []byte) error {
+	p, err := s.relPath(strings.Split(rel, "/")...)
 	if err != nil {
 		return err
 	}

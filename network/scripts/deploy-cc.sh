@@ -30,20 +30,29 @@ cert_expiry_check
 # ---- 1. image -------------------------------------------------------------------------------------------------
 # Docker image IDs are not reproducible (a rebuild of identical source gets a new ID), so the image is built once per
 # source hash and re-used: redeploying unchanged code keeps the package ID and the sequence, changed code gets a new image.
-SRC_HASH=$(cd "$CC_SRC" && { cat Dockerfile go.mod go.sum; find . -maxdepth 1 -name '*.go' ! -name '*_test.go' | LC_ALL=C sort | xargs cat; } | sha256sum | cut -c1-12)
-IMG_TAG="procurechain-ccaas:$MODE-$SRC_HASH"
-if ! docker image inspect "$IMG_TAG" >/dev/null 2>&1; then
-  info "building image $IMG_TAG"
-  build_args=()
-  [ "$MODE" = demo ] && build_args=(--build-arg GO_TAGS=demotime)
-  [ "$MODE" = showcase ] && build_args=(--target showcase)
-  docker build ${build_args[@]+"${build_args[@]}"} -t "$IMG_TAG" "$CC_SRC" >/dev/null
+if [ -n "${CC_IMAGE_REF:-}" ]; then
+  # CD: a prebuilt image, pulled by digest; nothing is built here.
+  [[ "$CC_IMAGE_REF" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || die "CC_IMAGE_REF must be ghcr.io/<path>@sha256:<64 hex>: $CC_IMAGE_REF"
+  info "pulling $CC_IMAGE_REF"
+  docker pull "$CC_IMAGE_REF" >/dev/null
+  docker tag "$CC_IMAGE_REF" "procurechain-ccaas:$MODE"
+  IMG_ID=$(docker image inspect --format '{{.Id}}' "procurechain-ccaas:$MODE")
+else
+  SRC_HASH=$(cd "$CC_SRC" && { cat Dockerfile go.mod go.sum; find . -maxdepth 1 -name '*.go' ! -name '*_test.go' | LC_ALL=C sort | xargs cat; } | sha256sum | cut -c1-12)
+  IMG_TAG="procurechain-ccaas:$MODE-$SRC_HASH"
+  if ! docker image inspect "$IMG_TAG" >/dev/null 2>&1; then
+    info "building image $IMG_TAG"
+    build_args=()
+    [ "$MODE" = demo ] && build_args=(--build-arg GO_TAGS=demotime)
+    [ "$MODE" = showcase ] && build_args=(--target showcase)
+    docker build ${build_args[@]+"${build_args[@]}"} -t "$IMG_TAG" "$CC_SRC" >/dev/null
+  fi
+  docker tag "$IMG_TAG" "procurechain-ccaas:$MODE"
+  IMG_ID=$(docker image inspect --format '{{.Id}}' "$IMG_TAG")
+  # The label carries the build mode and the image ID, so the package ID (label + package hash) changes whenever the
+  # code changes and the deploy below bumps the sequence; the mode in the label is what refuses demo-over-real.
 fi
-docker tag "$IMG_TAG" "procurechain-ccaas:$MODE"
-IMG_ID=$(docker image inspect --format '{{.Id}}' "$IMG_TAG")
 IMG_ID="${IMG_ID#sha256:}"
-# The label carries the build mode and the image ID, so the package ID (label + package hash) changes whenever the
-# code changes and the deploy below bumps the sequence; the mode in the label is what refuses demo-over-real.
 CC_LABEL="${CC_NAME}_${CC_VERSION}_${MODE}_${IMG_ID:0:12}"
 info "chaincode label: $CC_LABEL"
 

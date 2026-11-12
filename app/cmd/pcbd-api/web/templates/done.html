@@ -1,11 +1,17 @@
 {{define "done"}}{{template "head" .}}
 {{with .Data}}<div class="confirmation" role="status">
-<p>{{.Message}}</p>
+<p>{{.Action}}</p>
 <dl>
-<dt>Transaction ID</dt><dd class="mono">{{.TxID}}</dd>
-<dt>Block</dt><dd>{{.Block}}</dd>
-<dt>Signed by</dt><dd>{{.Identity}}</dd>
+{{if .Txs}}<dt>Transaction ID</dt><dd id="txid" class="mono">{{(index .Txs 0).TxID}}</dd>{{end}}
+<dt>Signed by</dt><dd id="signer">{{.Signer}}</dd>
+<dt>Recorded</dt><dd>{{when .At}}</dd>
 </dl>
+{{if .Txs}}<table><thead><tr><th scope="col">Step</th><th scope="col">Transaction ID</th><th scope="col">Block</th></tr></thead><tbody>
+{{range .Txs}}<tr><td>{{.Label}}</td><td class="mono txid">{{.TxID}}</td><td>{{.Block}}</td></tr>
+{{end}}</tbody></table>{{end}}
+{{if .Notes}}<ul>{{range .Notes}}<li>{{.}}</li>{{end}}</ul>{{end}}
 </div>
-<p><a href="{{.Next}}" class="button">Continue</a></p>{{end}}
+{{if .TenderID}}<p><a href="/tenders/{{.TenderID}}/audit">Audit trail of this tender</a> · <a href="/tenders/{{.TenderID}}">Tender page</a></p>{{end}}
+{{else}}<p>There is nothing to confirm.</p>{{end}}
+<p><a href="/inbox" class="button">Back to your tasks</a></p>
 {{template "foot" .}}{{end}}

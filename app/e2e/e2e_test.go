@@ -96,6 +96,7 @@ func TestLiveNetworkAndDemo(t *testing.T) {
 
 	if reuse {
 		scenarios(t, root)
+		portalJourney(t, root)
 		faultTolerance(t, root)
 		loadCheck(t, root)
 		return
@@ -131,6 +132,7 @@ func TestLiveNetworkAndDemo(t *testing.T) {
 	}
 	// the network stays up after the demo: reuse it
 	scenarios(t, root)
+	portalJourney(t, root)
 	faultTolerance(t, root)
 	loadCheck(t, root)
 }

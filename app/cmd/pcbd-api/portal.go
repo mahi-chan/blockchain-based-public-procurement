@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -16,6 +17,7 @@ type user struct {
 	entry  rosterEntry
 	sessID string
 	sess   *webSession
+	down   atomic.Bool // set when a read failed because the ledger is unreachable (not refused)
 }
 
 // Methods used by templates (html/template cannot read unexported fields).
@@ -26,16 +28,19 @@ func (u *user) CSRF() string     { return u.sess.CSRF }
 
 // portal is the server-rendered client portal; fields for later tasks stay nil until they are wired.
 type portal struct {
-	st    *stateDir
-	accts *accountStore
-	sess  *sessionStore
-	gw    gateway
-	ipfs  store
-	api   *api
-	ts    timescale
-	cfg   portalConfig
-	now   func() time.Time
-	tmpl  *template.Template
+	st     *stateDir
+	accts  *accountStore
+	sess   *sessionStore
+	gw     gateway
+	ipfs   store
+	api    *api
+	ts     timescale
+	health healthProbe
+	bank   bankAPI
+	sleep  func(time.Duration)
+	cfg    portalConfig
+	now    func() time.Time
+	tmpl   *template.Template
 }
 
 // portalConfig carries the oracle settings later tasks use (bank approvals).
@@ -52,20 +57,23 @@ func newPortal(st *stateDir, a *api, now func() time.Time) (*portal, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &portal{st: st, accts: newAccountStore(st, now), sess: ss, api: a, now: now, tmpl: t}, nil
+	return &portal{st: st, accts: newAccountStore(st, now), sess: ss, api: a, now: now, tmpl: t, sleep: time.Sleep}, nil
 }
 
 func (p *portal) register(m *http.ServeMux) {
 	m.HandleFunc("GET /login", p.loginPage)
 	m.HandleFunc("POST /login", p.loginSubmit)
 	m.HandleFunc("POST /logout", p.auth(p.logout))
-	m.HandleFunc("GET /inbox", p.auth(p.inbox))
+	m.HandleFunc("GET /inbox", p.auth(p.inboxPage))
+	m.HandleFunc("GET /done", p.auth(p.donePage))
+	for _, pat := range []string{"/act/{name}", "/act/{name}/{id}", "/act/{name}/{id}/{sub}"} {
+		m.HandleFunc("GET "+pat, p.auth(p.actionGet))
+		m.HandleFunc("POST "+pat, p.auth(p.actionPost))
+	}
+	m.HandleFunc("GET /tenders/{id}", p.auth(p.tenderPage))
+	m.HandleFunc("GET /tenders/{id}/audit", p.auditPage)
+	m.HandleFunc("GET /system", p.systemPage)
 	m.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS())))
-}
-
-// inbox is a placeholder until the task inbox exists.
-func (p *portal) inbox(w http.ResponseWriter, r *http.Request, u *user) {
-	p.render(w, r, http.StatusOK, "inbox", page{Title: "Your tasks", User: u})
 }
 
 // localPath returns next only if it is a same-site absolute path (no scheme, host, backslash or control character).
@@ -85,21 +93,8 @@ func localPath(next string) string {
 func (p *portal) auth(h func(http.ResponseWriter, *http.Request, *user)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-		c, err := r.Cookie(sessionCookie)
-		var s *webSession
-		var ok bool
-		if err == nil {
-			s, ok = p.sess.get(c.Value)
-		}
-		e, known := rosterEntry{}, false
-		if ok {
-			e, known = rosterByUser(s.Username)
-			if known && (s.Stamp == "" || s.Stamp != p.accts.stamp(s.Username)) { // password reset since login
-				p.sess.destroy(c.Value)
-				known = false
-			}
-		}
-		if !ok || !known {
+		u, ok := p.userOf(r)
+		if !ok {
 			to := "/login"
 			if r.Method == http.MethodGet && r.URL.Path != "/login" {
 				to += "?next=" + url.QueryEscape(r.URL.RequestURI())
@@ -107,8 +102,35 @@ func (p *portal) auth(h func(http.ResponseWriter, *http.Request, *user)) http.Ha
 			http.Redirect(w, r, to, http.StatusSeeOther)
 			return
 		}
-		h(w, r, &user{entry: e, sessID: c.Value, sess: s})
+		h(w, r, u)
 	}
+}
+
+// userOf resolves the session cookie to a signed-in user; an unknown account or a password reset since login ends the session.
+func (p *portal) userOf(r *http.Request) (*user, bool) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return nil, false
+	}
+	s, ok := p.sess.get(c.Value)
+	if !ok {
+		return nil, false
+	}
+	e, known := rosterByUser(s.Username)
+	if known && (s.Stamp == "" || s.Stamp != p.accts.stamp(s.Username)) {
+		p.sess.destroy(c.Value)
+		known = false
+	}
+	if !known {
+		return nil, false
+	}
+	return &user{entry: e, sessID: c.Value, sess: s}, true
+}
+
+// optUser is the signed-in user on a public page, or nil.
+func (p *portal) optUser(r *http.Request) *user {
+	u, _ := p.userOf(r)
+	return u
 }
 
 // checkCSRF accepts a POST only with the session's token in form field "csrf" and a same-origin Origin/Referer.

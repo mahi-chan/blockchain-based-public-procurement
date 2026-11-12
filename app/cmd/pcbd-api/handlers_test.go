@@ -227,11 +227,11 @@ func TestCheckListen(t *testing.T) {
 
 func TestTrackIndexesOnlyPublishedTenders(t *testing.T) {
 	a := &api{idx: map[string]*entry{}}
-	a.track("BidCommitted", []byte(`{"tenderID":"X"}`)) // unknown tender: ignored
-	a.track("TenderPublished", []byte(`{"tenderID":"X"}`))
-	a.track("BidCommitted", []byte(`{"tenderID":"X"}`))
-	a.track("BidderRegistered", []byte(`{"bidderID":"B1"}`))
-	a.track("TenderPublished", []byte(`junk`))
+	a.track("BidCommitted", []byte(`{"tenderID":"X"}`), "", 0) // unknown tender: ignored
+	a.track("TenderPublished", []byte(`{"tenderID":"X"}`), "", 0)
+	a.track("BidCommitted", []byte(`{"tenderID":"X"}`), "", 0)
+	a.track("BidderRegistered", []byte(`{"bidderID":"B1"}`), "", 0)
+	a.track("TenderPublished", []byte(`junk`), "", 0)
 	if len(a.idx) != 1 || a.idx["X"].event != "BidCommitted" || !a.idx["X"].dirty {
 		t.Fatal(a.idx)
 	}

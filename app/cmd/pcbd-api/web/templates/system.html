@@ -1,0 +1,30 @@
+{{define "deployment"}}<dl>
+<dt>Commit</dt><dd class="mono">{{.SHA}}</dd>
+<dt>Environment</dt><dd>{{.Environment}}</dd>
+<dt>Result</dt><dd>{{.Result}}</dd>
+<dt>Deployed</dt><dd>{{when .DeployedAt}}</dd>
+{{if .Chaincode.Name}}<dt>Chaincode</dt><dd>{{.Chaincode.Name}} {{.Chaincode.Version}}, sequence {{.Chaincode.Sequence}} ({{.Chaincode.Label}})</dd>{{end}}
+{{range $name, $digest := .Images}}<dt>Image {{$name}}</dt><dd class="mono">{{$digest}}</dd>
+{{end}}
+{{if .RolledBack}}<dt>Rolled back</dt><dd>This deployment was rolled back for: {{range $i, $c := .RolledBack}}{{if $i}}, {{end}}{{$c}}{{end}}.</dd>{{end}}
+{{if .CDRunURL}}<dt>Deployment run</dt><dd><a href="{{.CDRunURL}}">{{.CDRunURL}}</a></dd>{{end}}
+{{if .ChecksURL}}<dt>Commit checks</dt><dd><a href="{{.ChecksURL}}">{{.ChecksURL}}</a></dd>{{end}}
+</dl>{{end}}
+{{define "system"}}{{template "head" .}}
+{{with .Data}}
+<h2>Version</h2>
+<p class="mono">{{.Version}}</p>
+<h2>Network</h2>
+{{if .HaveHealth}}<p>Orderers: {{.OrderersUp}} of {{.Total}} up.</p>
+<table><thead><tr><th scope="col">Peer organisation</th><th scope="col">Block height</th><th scope="col">State</th></tr></thead><tbody>
+{{range .Peers}}<tr><td>{{.Org}}</td><td>{{if .OK}}{{.Height}}{{end}}</td><td>{{if .OK}}up{{else}}not reachable{{end}}</td></tr>
+{{end}}</tbody></table>
+<p>{{if .InSync}}All reachable peers are in sync.{{else}}The peers are not in sync yet.{{end}}</p>
+{{else}}<p>The network health probe is not available.</p>{{end}}
+<h2>Deployment</h2>
+{{if .Current}}<h3>Current</h3>{{template "deployment" .Current}}
+{{if .Previous}}<h3>Previous</h3>{{template "deployment" .Previous}}{{end}}
+{{else}}<p>No deployment recorded yet (started by scripts/showcase.sh).</p>{{end}}
+{{end}}
+<p><a href="/">Public transparency portal</a></p>
+{{template "foot" .}}{{end}}

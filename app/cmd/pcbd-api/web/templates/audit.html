@@ -1,0 +1,9 @@
+{{define "audit"}}{{template "head" .}}
+{{with .Data}}
+<p>Every event the ledger recorded for tender {{.TenderID}}, with the transaction that caused it.</p>
+{{if .Events}}<table><thead><tr><th scope="col">Event</th><th scope="col">Transaction ID</th><th scope="col">Block</th></tr></thead><tbody>
+{{range .Events}}<tr><td>{{.Name}}</td><td class="mono txid">{{.TxID}}</td><td>{{.Block}}</td></tr>
+{{end}}</tbody></table>{{else}}<p>No events recorded yet.</p>{{end}}
+<p><a href="/api/tenders/{{.TenderID}}">Public JSON record</a></p>
+{{end}}
+{{template "foot" .}}{{end}}

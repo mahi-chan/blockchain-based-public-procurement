@@ -24,6 +24,11 @@ live network with scripts/demo.sh, e2e tests, the BFT fault test and the load ch
 - Report sections 1–9 + references; build: `cd report && ~/.venvs/procurechain/bin/python build_docx.py`; page preview: `report/build/preview.sh`
 - Peer review, code review, prose scan of the report (see git history)
 - Private GitHub repo: https://github.com/mahi-chan/assignment
+- Client portal 2026-11-10, PR group G1 "Foundation" (Tasks 1-6: showcasetime chaincode build, SubmitTx, state dir/roster/argon2id accounts, sessions/login/CSRF, GOV.UK-style layout + a11y test, custodial pool, /healthz); fast tests green, live check (plan Task 6 step 5, Docker target and `deploy showcase` smoke) not run; CI pending.
+- Client portal 2026-11-10, PR group G2 "Journey screens" (Tasks 7-13: internal/procure shared with the CLI, task inbox + tender + audit pages, action framework, PE/registrar/bidder/bank/committee actions, simulated competitors, System page); fast tests green, app coverage 87.1%; live walk-through (plan Task 13 step 6) and FinalizeEvaluation/ApproveAward endorser discovery not run; CI pending. Stacked on PR g1.
+- Client portal 2026-11-10, PR group G3 "Live journey" (Tasks 14-15: app/e2e/portal_helpers_test.go harness with mTLS oracles + cookie-jar browser, app/e2e/portal_test.go whole tender through HTTP as 14 separate accounts, wired into TestLiveNetworkAndDemo before the fault test); compile-checked (vet -tags integration,demotime) and fast tests green, never run live; expected 6-8 min of the 60 min CI budget (T closes ~150 s after publish, so the bid steps must finish within it); the plan's 4 tx IDs on the third share became 3 (only simulated B003-B005 auto-reveal). `PCBD_E2E_PORTAL_SMOKE=1 go test -tags integration -run TestPortalSmoke ./e2e/` checks login on a dev network. Stacked on PR g2.
+- Client portal 2026-11-12, PR group G4 "CD" (Tasks 17-18: dotclaude CD template copy, `.cd/config`, portal/oracle Dockerfiles (built locally, distroless nonroot), `.cd/deploy.sh` + `smoke.sh` with per-component rollback, `deploy/showcase-compose.yaml`, `deploy-cc.sh` `CC_IMAGE_REF`, `docs/DEPLOYMENT.md`); `app/cdtest` stub tests, lint, actionlint and fast tests green; shellcheck/hadolint not run locally, live check (plan Task 18 step 5) not run. Owner must set up the runner, environments and `APP_URL` by hand (docs/DEPLOYMENT.md). Stacked on PR g3.
+- Client portal 2026-11-12, PR group G5 "Showcase kit" (Tasks 19-20: `scripts/showcase.sh` start/stop/status/link/reset/reset-passwords/selftest reusing `deploy/showcase-compose.yaml` and `history.json`, `app/cdtest/showcase_test.go` with stubbed docker/cloudflared/network.sh, `docs/DEMO_GUIDE.md`, `README.md`); lint and fast tests green, nothing run live (no network, tunnel or users created). `start` refuses without cloudflared (deviates from the plan, which only warned). The PE's "Add simulated competing bids" action (`/act/simulate/T`) has no inbox task in g2, so the guide tells the PE to open that address. Stacked on PR g4.
 
 ## Decisions (2026-11-05, enterprise defaults)
 - Fabric 3.1.5, Fabric CA 1.5.22; all images pinned to exact tags
@@ -36,7 +41,7 @@ live network with scripts/demo.sh, e2e tests, the BFT fault test and the load ch
 - Branch + PR per phase, code-reviewer + security-reviewer before merge; merging needs the user's OK
 
 ## In progress
-- PR impl/portal-g1 (2026-11-10): client portal group G1 "Foundation" (Tasks 1-6: showcasetime chaincode build, SubmitTx, state dir/roster/argon2id accounts, sessions/login/CSRF, GOV.UK-style layout + a11y test, custodial pool, /healthz); fast tests green, live check (plan Task 6 step 5, Docker target and `deploy showcase` smoke) not run; CI pending.
+- Nothing in flight. Client portal + CD + showcase kit (plan docs/superpowers/plans/2026-11-10-client-portal-and-cd.md, PRs #26-#30) reviewed and merged 2026-11-12; live portal journey runs in CI stage 5. Not yet run: scripts/showcase.sh against a live network, and any CD deploy (needs the self-hosted runner).
 
 ## Next
 - Report, next revision (not in Phase 10 scope): §4 and §5.4 do not yet describe rule R1b (opening-key registration, write-once) or the
@@ -47,6 +52,9 @@ live network with scripts/demo.sh, e2e tests, the BFT fault test and the load ch
 - Phase 11 items are optional; pick any (11.3 endorsement clock check, 11.4 3-node IPFS, 11.5 DKG, 11.6 anchoring)
 
 ## Open questions
+- Owner approval pending: downloading `cloudflared` (needed by `showcase.sh start`) and registering the self-hosted CD runner (docs/DEPLOYMENT.md); nothing has been downloaded or registered.
+- Portal G5 live check (plan Task 19 step 5: start, sign in, stop, start, reset --yes; tunnel `link`) not run.
+- Cloudflare Access (stronger gate, needs account + domain) documented in docs/DEMO_GUIDE.md only, not set up.
 - Deadline: the 5 Nov 2026 submission date has passed. Confirm the new submission date (and whether a late submission is accepted) with the user.
 - Name, student ID, course code/title for cover and email subject
 - Teacher's full name for "Submitted to"
