@@ -1,4 +1,4 @@
-# CI pipeline (dotclaude template: go). Stages: init → unit / typecheck / security → integration → build.
+# CI pipeline (Go). Stages: init → unit / typecheck / security → integration → build.
 # Monorepo-aware: every go.mod outside hidden/vendor/testdata dirs is a module, and each stage runs once per module.
 # Every stage skips itself cleanly when the project doesn't have that part yet (no integration tests, no Dockerfile...).
 # Actions are pinned to full commit SHAs (version in the comment). Go tools are pinned in env below and installed with

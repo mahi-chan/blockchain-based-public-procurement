@@ -9,8 +9,7 @@ import (
 	"strings"
 )
 
-// Org is one organisation of the consortium (see the "Names, ports and
-// identities" table in docs/IMPLEMENTATION_PLAN.md).
+// Org is one organisation of the consortium.
 type Org struct {
 	Key          string // short key used in "org/user" identities
 	MSPID        string

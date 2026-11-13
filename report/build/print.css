@@ -1,9 +1,0 @@
-@page { size: A4; margin: 2.2cm; }
-body { font-family: "Times New Roman", "Liberation Serif", serif; font-size: 12pt; line-height: 1.15; text-align: justify; }
-h1 { font-size: 14pt; margin: 10pt 0 4pt; } h2 { font-size: 12pt; margin: 10pt 0 4pt; }
-p { margin: 0 0 6pt; } table { border-collapse: collapse; font-size: 9.5pt; margin: 4pt auto; line-height: 1.0; }
-td, th { border: 1px solid #808080; padding: 1pt 3pt; text-align: left; vertical-align: top; }
-img { max-width: 100%; } figure { margin: 6pt 0; text-align: center; } figcaption { font-size: 10pt; }
-pre { font-size: 9pt; }
-
-#references + ol, h1#references ~ ol { font-size: 10pt; line-height: 1.0; }

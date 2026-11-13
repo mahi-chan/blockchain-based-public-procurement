@@ -1,11 +1,11 @@
 # Performance summary (single host)
 
-Mean of 3 runs of 60 s each (`runs.log` has the verbatim tool output of every run). Latencies are of successful
+Mean of 3 runs of 60 s each. Latencies are of successful
 transactions in ms (submit = until the gateway confirms the commit); TPS counts successes only. p50/p95/p99 are the
 mean of the per-run percentiles (approximate, not percentiles of the pooled samples). Run-to-run spread is large on
 a shared host (e.g. 20 workers, shared tender: 38 to 70 TPS), so read these as orders of magnitude.
 
-Chaincode at main after PR #20 (SubmitBid checks duplicate commitments by a point read of a BIDCOMMIT index).
+Current chaincode (SubmitBid checks duplicate commitments by a point read of a BIDCOMMIT index).
 
 | workers | mode | TPS | p50 | p95 | p99 | failures per run |
 |---|---|---|---|---|---|---|
@@ -19,7 +19,7 @@ Chaincode at main after PR #20 (SubmitBid checks duplicate commitments by a poin
 Shared and per-worker tenders now perform alike (differences are within run-to-run noise): bidders no longer
 conflict on a shared tender.
 
-## Before PR #20 (chaincode of main at e7a565c, measured with bench commit ff4d5f3): contention baseline
+## Earlier chaincode (range scan for duplicate commitments): contention baseline
 
 `SubmitBid` range-scanned the tender's bids, so bidders sharing a tender failed with `PHANTOM_READ_CONFLICT` when
 their bids landed in the same block. Same machine and setup, mean of 3 runs (superseded by the table above):

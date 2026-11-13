@@ -1,4 +1,4 @@
-# Kubo (IPFS) node for encrypted bid packages and tender documents (Phase 5). Only CIDs go on chain.
+# Kubo (IPFS) node for encrypted bid packages and tender documents. Only CIDs go on chain.
 # Run via ./network.sh up (--env-file versions.env). The RPC API is published on 127.0.0.1 only and the
 # container is NOT on the pcbd network: the Kubo RPC is unauthenticated and can reconfigure the node, so
 # no other container (peers, chaincode) may reach it. It runs --offline (no swarm, no DHT, no public

@@ -1,4 +1,4 @@
-# Deploy one version to one environment (dotclaude CD template). Called by cd.yml for staging, production and
+# Deploy one version to one environment. Called by cd.yml for staging, production and
 # rollbacks; this is the single deployment interface, so every environment deploys the same way.
 #   inputs:  environment (staging|production), version (full commit SHA, or "previous" = roll back one version)
 #   target:  .cd/deploy.sh if the repo has one (any platform), otherwise a Docker host over SSH (.cd/remote.sh).

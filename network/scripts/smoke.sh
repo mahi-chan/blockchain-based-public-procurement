@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Peer-CLI smoke test (19 PASS lines) of the deployed chaincode with real user identities (Task 3.4). Prints PASS <name> /
+# Peer-CLI smoke test (19 PASS lines) of the deployed chaincode with real user identities. Prints PASS <name> /
 # FAIL <name> and exits non-zero on any FAIL. Needs a network deployed with './network.sh deploy demo' (1 day = 5 s;
 # override with SMOKE_DAY if the image was built with another time scale).
 # It checks, on real peers, that key-level endorsement policies are enforced:

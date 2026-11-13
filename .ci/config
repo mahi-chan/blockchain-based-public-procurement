@@ -3,7 +3,7 @@
 COVERAGE_MIN=84
 EXTRA_BUILD_TAGS=demotime showcasetime
 # e2e measured 6.5 min on a 16-core workstation (images cached); allow for 2 vCPU, image pulls and the Go build.
-# 2026-11-09: with the Phase 8 scenarios the tests took 13 min locally and >30 min on a 2-vCPU runner with -race.
+# 2026-11-09: the e2e scenarios took 13 min locally and >30 min on a 2-vCPU runner with -race.
 INTEGRATION_TIMEOUT_MIN=60
 # Go native fuzzing in stage 2: every FuzzX target runs this long (14 targets = about 5 min on a runner).
 FUZZ_TIME=20s

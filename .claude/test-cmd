@@ -1,1 +1,0 @@
-export PATH="$HOME/.local/go/bin:$PATH" && (cd chaincode && go test -buildvcs=false ./...) && (cd app && go test -buildvcs=false ./...)

@@ -47,7 +47,7 @@ tenders through the life cycle with the `pcbd` CLI:
 - DEMO-B: a single bid, which raises the SINGLE_BID flag.
 
 The deployed chaincode is the `demotime` build, in which one "day" is 5 seconds. Every outcome is asserted; the script
-prints `DEMO COMPLETE` only if all of them match the plan.
+prints `DEMO COMPLETE` only if all of them match the expected result.
 
 The script wipes an existing network (ledgers, CA state and bid secrets). It refuses to do that unless
 `PCBD_ALLOW_WIPE=1` is set (`CI=true` implies it).
@@ -66,7 +66,7 @@ Open http://127.0.0.1:8090. The portal listens on loopback. It needs `--public` 
 
 ## Client portal (showcase)
 
-`app/cmd/pcbd-api` serves a government-style, server-rendered portal: each of 16 demo accounts signs in and walks a
+`app/cmd/pcbd-api` also serves a server-rendered portal: each of 16 demo accounts signs in and walks a
 whole tender through real Fabric transactions (publish, sealed bid, bank guarantee, threshold opening, reveal,
 evaluation, award, complaint, performance security, milestones, payment). The public JSON dashboard stays at `/`.
 
@@ -78,12 +78,12 @@ scripts/showcase.sh reset    # wipes the showcase ledger and accounts; asks you 
 ```
 
 State and the account sheet live in `~/.procurechain-showcase` (never in the repo). Nothing is downloaded by the
-scripts. Docs: [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md) (walk-through for the teacher),
+scripts. Docs: [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md) (reviewer walk-through),
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (CI/CD, self-hosted runner, rollback).
 
 ## Tests
 
-Fast unit tests (the same commands CI runs on every push):
+Fast unit tests (the same commands CI runs):
 
 ```sh
 cd chaincode && go test -buildvcs=false ./... -cover   # never with -tags demotime
@@ -127,8 +127,8 @@ Performance measurements and how to reproduce them: `perf/README.md`, results in
 | `network/` | Fabric network: compose files, scripts, `network/README.md` |
 | `scripts/demo.sh` | End-to-end demo; `scripts/data/` holds its inputs |
 | `perf/` | Performance method and results |
-| `report/` | Assignment report (`.docx`) and build scripts |
-| `docs/IMPLEMENTATION_PLAN.md` | Build plan and design decisions |
+| `report/` | Assignment report (`.docx`) |
+| `docs/` | Demo guide and deployment notes |
 
 ## Scale-downs
 
@@ -149,11 +149,11 @@ The report describes the full design. The running system is a single-host versio
 - **Bid packages are not proven to match the commitment.** Nothing shows that an uploaded package encrypts the
   committed price. A bidder can upload a bad package and decide after the opening whether to reveal (a last look).
   The mitigation is forfeiture of the bid security for an unrevealed bid. Verifiable encryption is future work.
-- **Trusted dealer.** Whoever runs `pcbd opening keygen` briefly holds the whole opening key. The DKG (plan Task 11.5)
+- **Trusted dealer.** Whoever runs `pcbd opening keygen` briefly holds the whole opening key. A distributed key generation
   would remove that step.
-- **Not built:** HSM or smart-card keys; an offline root with an intermediate CA; a three-node IPFS swarm (Task 11.4);
-  two peers per organisation and a DR site; the endorsement-time ±30 s clock check (Task 11.3, the chaincode only uses
-  its deadline grace periods); daily public anchoring (Task 11.6); pseudonymous bid keys and a KYC private data
+- **Not built:** HSM or smart-card keys; an offline root with an intermediate CA; a three-node IPFS swarm;
+  two peers per organisation and a DR site; the endorsement-time ±30 s clock check (the chaincode only uses its
+  deadline grace periods); daily public anchoring; pseudonymous bid keys and a KYC private data
   collection.
 - **Confidentiality boundary.** Members of other organisations that can read the channel can still read block contents.
   Hiding bid identities from them relies on the chaincode checks, not on private data.

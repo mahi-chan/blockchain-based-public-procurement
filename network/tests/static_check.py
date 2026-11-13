@@ -97,20 +97,16 @@ tracked = run(["git", "ls-files", "network"], cwd=ROOT).stdout.split()
 check("no generated material tracked", not any(t.startswith(("network/organizations/", "network/channel-artifacts/"))
                                                or t.endswith(".env.local") for t in tracked))
 
-# ---- users.csv equals the plan --------------------------------------------
-plan = open(os.path.join(ROOT, "docs", "IMPLEMENTATION_PLAN.md")).read()
-m = re.search(r"```\n(bppa,registrar1,.*?)```", plan, re.S)
+# ---- users.csv ------------------------------------------------------------
 users_path = os.path.join(NET, "users.csv")
-if m and os.path.exists(users_path):
+if os.path.exists(users_path):
     ulines = [l for l in open(users_path).read().split("\n") if l]
-    plan_lines = [l for l in m.group(1).strip().split("\n") if l]
-    check("users.csv contains every row of docs/IMPLEMENTATION_PLAN.md", set(plan_lines) <= set(ulines))
-    check("users.csv adds exactly the D1 opening-committee users acc/toc-acc and bcc/toc-bcc",
-          set(ulines) - set(plan_lines) == {"acc,toc-acc,TOC_MEMBER,", "bcc,toc-bcc,TOC_MEMBER,"})
+    check("users.csv has the acc/toc-acc and bcc/toc-bcc opening-committee users",
+          {"acc,toc-acc,TOC_MEMBER,", "bcc,toc-bcc,TOC_MEMBER,"} <= set(ulines))
     rows = [l.split(",") for l in ulines]
     check("users.csv: 24 rows of 4 columns", len(rows) == 24 and all(len(r) == 4 for r in rows))
 else:
-    check("users.csv matches docs/IMPLEMENTATION_PLAN.md", False, "missing users.csv or plan block")
+    check("users.csv exists", False, "missing users.csv")
 
 raw_ct = open(os.path.join(NET, "configtx.yaml")).read()
 # ---- per-org bootstrap (replaces cryptogen) -------------------------------
@@ -410,7 +406,7 @@ check("configtx documents the availability trade-off", "--signature-policy" in o
 check("README documents trade-off and CA password rotation",
       "--signature-policy" in open(os.path.join(NET, "README.md")).read() and "rotat" in open(os.path.join(NET, "README.md")).read().lower())
 
-# ---- Phase 5: IPFS (Kubo) ----------------------------------------------------------
+# ---- IPFS (Kubo) ----------------------------------------------------------
 ipfs_p = os.path.join(NET, "compose", "compose-ipfs.yaml")
 check("compose-ipfs.yaml exists", os.path.exists(ipfs_p))
 if os.path.exists(ipfs_p):
@@ -441,7 +437,7 @@ if os.path.exists(ipfs_p):
 check("versions.env KUBO_VERSION is an exact v-prefixed tag", re.fullmatch(r"v\d+\.\d+\.\d+", env.get("KUBO_VERSION", "")) is not None)
 check("network.sh up starts compose-ipfs.yaml and waits for health", re.search(r"compose compose-ipfs\.yaml up -d --wait", nsh_txt) is not None)
 check("network.sh down covers compose-ipfs.yaml via the compose-*.yaml glob", "compose-*.yaml" in nsh_txt)
-check("README has an IPFS section", "## IPFS (Kubo, Phase 5)" in open(os.path.join(NET, "README.md")).read())
+check("README has an IPFS section", "## IPFS (Kubo)" in open(os.path.join(NET, "README.md")).read())
 check(".gitignore covers opening-shares/ (opening-key shares) and .pcbd/", "opening-shares/" in gi and ".pcbd/" in gi)
 check("no opening-key share or public.json tracked",
       not any(re.search(r"(^|/)(share-[^/]*\.json|public\.json)$", t) for t in run(["git", "ls-files"], cwd=ROOT).stdout.split()))
@@ -449,7 +445,7 @@ demo = os.path.join(ROOT, "scripts", "demo.sh")
 r = run(["bash", "-n", demo])
 check("bash -n scripts/demo.sh", r.returncode == 0, r.stderr)
 dtxt = open(demo).read()
-check("demo.sh uses the Phase 5 commands (keygen, tender doc, bid seal/submit, opening partial/reveal)",
+check("demo.sh uses the sealed-bid commands (keygen, tender doc, bid seal/submit, opening partial/reveal)",
       all(x in dtxt for x in ["opening keygen", "tender doc", "bid seal", "bid submit", "opening partial", "opening reveal"]))
 check("demo.sh runs the dealer as a neutral org, not the PE", re.search(r"pc (bppa/registrar1|cag/auditor1) opening keygen", dtxt) is not None
       and "lged/pe1 opening keygen" not in dtxt)

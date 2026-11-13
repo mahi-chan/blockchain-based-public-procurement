@@ -78,7 +78,7 @@ cmd_down() {
       # CC_IMAGE has no default in compose-cc.yaml; any value will do for `down`
       CC_IMAGE=unused compose "$(basename "$f")" down -v --remove-orphans
     done
-    # chaincode runtime leftovers (Phase 3): the per-org CCaaS containers (compose-cc.yaml down covers them; this
+    # chaincode runtime leftovers: the per-org CCaaS containers (compose-cc.yaml down covers them; this
     # also removes containers of an older single-container deploy) and peer-built dev images
     docker rm -f procurechain-ccaas >/dev/null 2>&1 || true
     docker images -q 'dev-peer*' | sort -u | xargs -r docker rmi -f >/dev/null 2>&1 || true

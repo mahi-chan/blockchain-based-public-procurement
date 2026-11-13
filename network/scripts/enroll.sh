@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Register and enroll every user of network/users.csv at its organisation's Fabric CA (TLS), with the
 # `role` / `bidderId` attributes embedded in the enrollment certificate (":ecert").
-#   usage: enroll.sh [--bench N]    N extra BIDDER users bench0..bench<N-1> in bppa (ids B100...), for Phase 9
+#   usage: enroll.sh [--bench N]    N extra BIDDER users bench0..bench<N-1> in bppa (ids B100...), for the load benchmark (perf/)
 # Secrets: the CA generates a random enrollment secret per user at registration time; it is kept in
 # network/organizations/fabric-ca-secrets/users.csv (mode 600, gitignored) so a re-run can re-enroll.
 # CA admin passwords come from network/.env.local. Idempotent: users whose cert already exists are skipped.
