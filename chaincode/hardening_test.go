@@ -323,7 +323,7 @@ func TestDuplicateCommitmentRejected(t *testing.T) {
 }
 
 // SubmitBid must not range-scan the tender's bids: on a real peer any bid committed meanwhile turns the scan
-// into a PHANTOM_READ_CONFLICT, so concurrent bidders on one tender would fail (Phase 9 bench: most of them did).
+// into a PHANTOM_READ_CONFLICT, so concurrent bidders on one tender would fail (the load benchmark showed most of them failing).
 func TestSubmitBidReadsNoRange(t *testing.T) {
 	e := newEnv(t)
 	e.register("B1", "B2")

@@ -21,14 +21,14 @@ Images are deployed only by `@sha256:` digest, never by tag. The bank oracle run
 - `staging`: variable `APP_URL=http://127.0.0.1:8090`. Secrets: none needed beyond the automatic `GITHUB_TOKEN`.
 - `production`: documented only. Promotion would be manual (`project.py promote assignment <sha>`); no host exists.
 
-## One-time manual setup (owner only; nothing here is done by a script or by Claude)
+## One-time manual setup (repository owner; no script does this)
 
 1. **Dedicated user.** Create a local user `procurechain` that owns the showcase (network checkout, state dir
    `~/.procurechain-showcase`). Add it to the `docker` group. Be clear about the cost: docker-group membership is
    root-equivalent on that PC. Run `scripts/showcase.sh start` once as that user; it writes
    `~/.procurechain-showcase/showcase.env` (NETWORK_DIR, STATE_DIR, COMPOSE_FILE, SHOWCASE_UID, SHOWCASE_GID), which
    `.cd/deploy.sh` reads. Fabric binaries (`peer`) must be on that user's PATH; so must `jq`, `curl`, `docker compose`.
-2. **Runner download, only after you approve it.** Get the GitHub Actions runner release from the repository's
+2. **Runner download.** Get the GitHub Actions runner release from the repository's
    Settings > Actions > Runners > New self-hosted runner page and verify the published SHA-256 before unpacking.
 3. **Register** (repository-level runner; the repo is private, only the CD deploy job targets these labels, CI uses
    GitHub-hosted runners):
@@ -37,7 +37,7 @@ Images are deployed only by `@sha256:` digest, never by tag. The bank oracle run
 5. **Environments.** Create `staging` (and `production`) with `project.py` or
    `gh api -X PUT repos/mahi-chan/assignment/environments/staging`; set the staging variable
    `APP_URL=http://127.0.0.1:8090`.
-6. Optional: the stronger access gate for the public tunnel is Cloudflare Access (spec section 10.8) in front of the
+6. Optional: the stronger access gate for the public tunnel is Cloudflare Access in front of the
    quick tunnel.
 
 A self-hosted runner executes workflow code on your PC: keep the repository private and restrict who can push.
@@ -50,19 +50,18 @@ A self-hosted runner executes workflow code on your PC: keep the repository priv
   deployment nothing is rolled back and the result is `failed`. The script exits 1 in every failure case.
 - By hand: `project.py deploy assignment staging <older sha>` (any tested version can be redeployed).
 - A breaking chaincode change (a changed data layout) cannot be rolled out over existing ledger state: it needs
-  `showcase.sh reset` (spec section 10.2), which wipes the showcase ledger. Deploys never do that.
+  `showcase.sh reset`, which wipes the showcase ledger. Deploys never do that.
 
 ## Trust notes
 
 - `$STATE_DIR/deploy` is mounted read-only into the portal; `.cd/deploy.sh` also ignores any history ref that is not
   `ghcr.io/...@sha256:<digest>` when choosing rollback targets.
 - The portal container mounts all of `network/organizations` read-only: the custodial gateway holds every demo identity
-  by design (it signs for all 17 accounts), so the mount cannot be narrowed per service.
+  by design (it signs for every demo account), so the mount cannot be narrowed per service.
 
 ## Scalability
 
-The showcase runs the whole network on one PC; see spec section 7.8 for how the same images and the per-org peer
-layout scale to separate hosts.
+The showcase runs the whole network on one PC. The same images and the per-organisation peer layout can be spread over separate hosts.
 
 ## Tests
 

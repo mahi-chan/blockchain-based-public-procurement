@@ -1,7 +1,7 @@
-# network/ - Fabric network and IPFS (Phases 1-2, 5)
+# network/ - Fabric network and IPFS
 
 7 SmartBFT orderers, 6 peers, 8 Fabric CAs, CouchDB for the BPPA peer, channel `procurement`. All host ports are
-bound to 127.0.0.1. Design and port/identity tables: `docs/IMPLEMENTATION_PLAN.md`.
+bound to 127.0.0.1.
 
 ## Prerequisites
 
@@ -51,7 +51,7 @@ follow the chaincode definition's own `--signature-policy` (BPPA AND BCC), so th
 chaincodes deployed without one; `deploy` passes it explicitly. The report's production design runs 2
 peers per org.
 
-## IPFS (Kubo, Phase 5)
+## IPFS (Kubo)
 
 `./network.sh up` also starts `compose/compose-ipfs.yaml`: one Kubo node (`ipfs/kubo:${KUBO_VERSION}`, pinned in
 `versions.env`) with its RPC API on `127.0.0.1:5001` only (no public gateway, no swarm port). Encrypted bid packages
@@ -63,20 +63,19 @@ and tender documents are added there by `pcbd` (`PCBD_IPFS_API` overrides the ad
   institutions' nodes (swarm key) and pin each package on at least two of them.
 - Data lives in the volume `ipfs-data`; `./network.sh down` removes it (a re-run of the demo starts empty).
 - Check by hand: `curl -s -X POST http://127.0.0.1:5001/api/v0/version` (Kubo accepts POST only).
-- Not yet run: this machine has no Docker access. The image's entrypoint is replaced (to bind the API inside the
-  container and keep the gateway on loopback); verify with `docker logs ipfs.pcbd.bd` that the daemon says
+- The image's entrypoint is replaced (to bind the API inside the container and keep the gateway on loopback); verify with `docker logs ipfs.pcbd.bd` that the daemon says
   `API server listening on /ip4/0.0.0.0/tcp/5001` and that the healthcheck turns healthy.
 
 ## Sealed bids: hand-out procedure and known limits
 
-- Opening key: 3-of-5 among `lged/toc1`, `bppa/toc-bppa`, `cag/toc-cag`, `acc/toc-acc`, `bcc/toc-bcc` (decision D1). No
+- Opening key: 3-of-5 among `lged/toc1`, `bppa/toc-bppa`, `cag/toc-cag`, `acc/toc-acc`, `bcc/toc-bcc`. No
   organisation may hold t-1 or more shares, so the PE plus any one ally (2 shares) falls short and opening needs three
   organisations; the chaincode separately requires approvals from three organisations, at most one from the PE.
 - Dealer: `pcbd opening keygen` is a dealer split. The dealer briefly holds the whole key, so run it on a neutral
   organisation's machine (the demo uses `bppa/registrar1`), never the PE's. It writes `public.json` (and prints its
   SHA-256) plus one `<org>-<user>.share.json` per holder, all 0600 in a 0700 directory. Hand each share to its holder
   over a protected channel, give `public.json` to the PE for `pcbd tender doc`, then shred the dealer's copies
-  (`shred -u opening-shares/<tender>/*`). A DKG (plan Task 11.5) removes the dealer.
+  (`shred -u opening-shares/<tender>/*`). A distributed key generation would remove the dealer.
 - Key authenticity: the trust anchor is the hash BPPA registers on chain, not the PE-written tender document. After
   publication the BPPA registrar runs `pcbd opening register --tender T --pub public.json`
   (`RegisterOpeningKey`; write-once, key policy BPPA AND CAG, so the PE cannot change it and `AmendTender` cannot
@@ -91,7 +90,7 @@ and tender documents are added there by `pcbd` (`PCBD_IPFS_API` overrides the ad
   honestly but upload a garbage package, so the committee cannot decrypt and the bidder decides whether to reveal
   (last look). Mitigation: the bid-security forfeiture rules for an unrevealed bid; future work: verifiable
   encryption or a NIZK that the package matches the commitment. Likewise a malicious holder's wrong partial is not
-  attributed (GCM rejects the result). No chaincode change in this phase.
+  attributed (GCM rejects the result).
 - Ciphertext length is padded to 256-byte blocks so it does not reveal the price's digit count.
 
 ## Healthchecks
@@ -146,7 +145,7 @@ default image in `compose-cc.yaml`. The CCaaS CA keys are deleted after signing;
   (`docker run --rm -v <vol>:/v -v <dir>:/in --entrypoint tar couchdb:<ver> -C /v -xzf /in/vol-<vol>.tar.gz`), unpack
   `files.tar.gz` into `network/`, then `docker compose ... up -d` (skip `crypto.sh`; `organizations/` already exists).
 
-## Bid privacy on the channel (D2)
+## Bid privacy on the channel
 
 BPPA's plain clients are the bidders, so BPPAMSP Readers are `peer` and `admin` only. That removes bidders from the
 channel Readers, which gate block delivery at the orderers and the qscc/event/ChaincodeEvents ACLs at the peers

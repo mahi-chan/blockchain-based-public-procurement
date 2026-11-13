@@ -162,7 +162,7 @@ cmd_link() {
 cmd_start() {
   cloudflared_missing && return 1
   local t
-  for t in docker jq openssl curl peer go sha256sum; do command -v "$t" >/dev/null 2>&1 || die "'$t' not found in PATH (see docs/IMPLEMENTATION_PLAN.md, Phase 0)"; done
+  for t in docker jq openssl curl peer go sha256sum; do command -v "$t" >/dev/null 2>&1 || die "'$t' not found in PATH (see the Prerequisites in README.md)"; done
   ensure_home
   write_env
   docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon"

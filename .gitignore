@@ -6,7 +6,7 @@ report/build/preview.pdf
 __pycache__/
 *.pyc
 
-# Phase 4 client artifacts (docs/IMPLEMENTATION_PLAN.md)
+# client artifacts
 app/bin/
 .pcbd/
 opening-shares/
@@ -26,7 +26,7 @@ network/.env.local
 .claude/scope
 .claude/settings.local.json
 
-# Phase 6 oracle simulators: signing key, per-run TLS certificate, attestation log
+# oracle simulators: signing key, per-run TLS certificate, attestation log
 .pcbd-oracle/
 
 # go build outputs inside cmd/ (the only build output is app/bin/)

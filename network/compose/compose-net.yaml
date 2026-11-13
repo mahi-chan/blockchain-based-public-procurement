@@ -272,7 +272,7 @@ services:
       CORE_PEER_GOSSIP_BOOTSTRAP: peer0.bppa.pcbd.bd:7051
       CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.bppa.pcbd.bd:7051
       CORE_PEER_LOCALMSPID: BPPAMSP
-      # used from Phase 3 (chaincode-as-a-service builder)
+      # used by the chaincode-as-a-service builder
       CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0bppa"}'
       CORE_LEDGER_STATE_STATEDATABASE: CouchDB
       CORE_LEDGER_STATE_COUCHDBCONFIG_COUCHDBADDRESS: couchdb.bppa:5984
@@ -305,7 +305,7 @@ services:
       CORE_PEER_GOSSIP_BOOTSTRAP: peer0.bcc.pcbd.bd:7051
       CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.bcc.pcbd.bd:7051
       CORE_PEER_LOCALMSPID: BCCMSP
-      # used from Phase 3 (chaincode-as-a-service builder)
+      # used by the chaincode-as-a-service builder
       CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0bcc"}'
     ports:
       - "127.0.0.1:8051:7051"
@@ -331,7 +331,7 @@ services:
       CORE_PEER_GOSSIP_BOOTSTRAP: peer0.cag.pcbd.bd:7051
       CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.cag.pcbd.bd:7051
       CORE_PEER_LOCALMSPID: CAGMSP
-      # used from Phase 3 (chaincode-as-a-service builder)
+      # used by the chaincode-as-a-service builder
       CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0cag"}'
     ports:
       - "127.0.0.1:9051:7051"
@@ -357,7 +357,7 @@ services:
       CORE_PEER_GOSSIP_BOOTSTRAP: peer0.acc.pcbd.bd:7051
       CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.acc.pcbd.bd:7051
       CORE_PEER_LOCALMSPID: ACCMSP
-      # used from Phase 3 (chaincode-as-a-service builder)
+      # used by the chaincode-as-a-service builder
       CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0acc"}'
     ports:
       - "127.0.0.1:10051:7051"
@@ -383,7 +383,7 @@ services:
       CORE_PEER_GOSSIP_BOOTSTRAP: peer0.civil.pcbd.bd:7051
       CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.civil.pcbd.bd:7051
       CORE_PEER_LOCALMSPID: CivilMSP
-      # used from Phase 3 (chaincode-as-a-service builder)
+      # used by the chaincode-as-a-service builder
       CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0civil"}'
     ports:
       - "127.0.0.1:11051:7051"
@@ -409,7 +409,7 @@ services:
       CORE_PEER_GOSSIP_BOOTSTRAP: peer0.lged.pcbd.bd:7051
       CORE_PEER_GOSSIP_EXTERNALENDPOINT: peer0.lged.pcbd.bd:7051
       CORE_PEER_LOCALMSPID: LGEDMSP
-      # used from Phase 3 (chaincode-as-a-service builder)
+      # used by the chaincode-as-a-service builder
       CHAINCODE_AS_A_SERVICE_BUILDER_CONFIG: '{"peername":"peer0lged"}'
     ports:
       - "127.0.0.1:14051:7051"

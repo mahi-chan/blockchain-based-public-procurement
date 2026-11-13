@@ -1,4 +1,4 @@
-# CD pipeline (dotclaude template). Stages: prepare → publish (image to ghcr.io) → staging → production.
+# CD pipeline. Stages: prepare → publish (image to ghcr.io) → staging → production.
 # CI (.github/workflows/ci.yml, workflow "CI") stays the only place that tests code. CD starts only after CI passes on
 # the default branch, and only for that exact commit; a manual deploy is refused for a commit CI hasn't passed on it.
 #   Automatic: CI green on main → image <sha> built once and pushed → staging (+ health/smoke, auto-rollback) →
@@ -6,8 +6,7 @@
 #   Manual:    Actions → CD → Run workflow (or `project.py deploy <name> <env> <sha|previous>`):
 #              promote a version to production, redeploy one, or roll back. Never rebuilds.
 # Images: ghcr.io/<owner>/<repo>:<full commit sha> (or .../<repo>/<name>:<sha> per .cd/config IMAGES), deployed by digest. No "latest" tag is ever pushed or deployed.
-# Settings: .cd/config (app), GitHub environments "staging"/"production" (server, port, URL, secrets). See docs in the
-# dotclaude repo: docs/CD.md.
+# Settings: .cd/config (app), GitHub environments "staging"/"production" (server, port, URL, secrets). See docs/DEPLOYMENT.md.
 name: CD
 # The run name records what was deployed where; production promotion checks it to find versions that passed staging.
 run-name: CD ${{ inputs.environment || 'staging' }} ${{ inputs.version || github.event.workflow_run.head_sha }}

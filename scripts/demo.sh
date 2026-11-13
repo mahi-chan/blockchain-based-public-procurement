@@ -8,7 +8,7 @@
 #           B004 revealed by the opening committee from 3 partial decryptions, B005 reveals a wrong price,
 #           evaluation, award, contract, payment
 #   DEMO-B  a single bid (red flags)
-# Phase 6: the bank (bid and performance security, ES256 JWS attestations) and the IBAS payment
+# The bank (bid and performance security, ES256 JWS attestations) and the IBAS payment
 # oracle run as pcbd-oracle simulators on 127.0.0.1:8091 / 8092 (HTTPS, per-run certificate in
 # ./.pcbd-oracle); a conflict-of-interest check over scripts/data prints a CONFLICT line.
 # Safe to re-run: it starts with `network.sh down` and wipes ./.pcbd and ./opening-shares/DEMO-A.
@@ -106,11 +106,11 @@ if [ -f "$NET/env.sh" ]; then
   set -u
 fi
 for tool in docker jq openssl sha256sum go peer curl; do
-  command -v "$tool" >/dev/null 2>&1 || die "'$tool' not found in PATH (see docs/IMPLEMENTATION_PLAN.md, Phase 0)"
+  command -v "$tool" >/dev/null 2>&1 || die "'$tool' not found in PATH (see the Prerequisites in README.md)"
 done
 docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon (is it running, and is your user in the docker group?)"
-peer version >/dev/null 2>&1 || die "'peer version' failed; install the Fabric binaries (Phase 0)"
-[ -x "$NET/network.sh" ] || die "$NET/network.sh is missing or not executable (Phases 1-3 not applied?)"
+peer version >/dev/null 2>&1 || die "'peer version' failed; install the Fabric binaries"
+[ -x "$NET/network.sh" ] || die "$NET/network.sh is missing or not executable"
 # Wipe guard, before anything is deleted: a leftover peer/chaincode container or ledger volume means there may be a
 # real network (and real bid secrets) here.
 if [ "${PCBD_ALLOW_WIPE:-}" != 1 ] && [ "${CI:-}" != true ]; then
