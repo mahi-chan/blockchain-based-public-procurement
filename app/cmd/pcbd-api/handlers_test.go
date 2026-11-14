@@ -314,3 +314,12 @@ func TestTxRejectsBadIdentity(t *testing.T) {
 		}
 	}
 }
+
+// With Referrer-Policy no-referrer browsers send "Origin: null" on form posts, which sameOrigin rejects.
+func TestSecureKeepsOriginForFormPosts(t *testing.T) {
+	rec := httptest.NewRecorder()
+	secure(http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if got := rec.Header().Get("Referrer-Policy"); got != "same-origin" {
+		t.Errorf("Referrer-Policy = %q, want same-origin", got)
+	}
+}
