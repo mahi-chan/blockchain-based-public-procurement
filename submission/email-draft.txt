@@ -5,7 +5,7 @@ Dear Sir,
 
 Please find attached my assignment on Real-world Blockchain Application Design, Topic 15 (Public Procurement Transparency):
 
-1. ProcureChain-BD_Report.docx — the design report (Phases 1–8).
+1. ProcureChain-BD_Report.pdf — the design report (Phases 1–8).
 2. chaincode.zip — the Go chaincode for Hyperledger Fabric (build and test steps in README.md).
 
 Thank you.
