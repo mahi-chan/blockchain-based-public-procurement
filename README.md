@@ -6,7 +6,7 @@ Hyperledger Fabric network: publication, sealed bids, a Merkle seal of the bid s
 evaluation, standstill, complaints, award and, optionally, contract and payment milestones. Red-flag conditions
 (single bid, late amendment, abnormally low or clustered prices, late payment) are written to an audit queue.
 
-The design and the reasoning are in `report/ProcureChain-BD_Report.docx`. This README describes what is built and
+The design and the reasoning are in `report/ProcureChain-BD_Report.pdf`. This README describes what is built and
 how to run it.
 
 ## What runs
@@ -127,7 +127,7 @@ Performance measurements and how to reproduce them: `perf/README.md`, results in
 | `network/` | Fabric network: compose files, scripts, `network/README.md` |
 | `scripts/demo.sh` | End-to-end demo; `scripts/data/` holds its inputs |
 | `perf/` | Performance method and results |
-| `report/` | Assignment report (`.docx`) and build scripts |
+| `report/` | Assignment report (PDF) and build scripts |
 | `docs/IMPLEMENTATION_PLAN.md` | Build plan and design decisions |
 
 ## Scale-downs
